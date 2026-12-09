@@ -1,5 +1,8 @@
 import { describe, expect, test } from "vitest";
+import { projectCashFlow } from "../cashflow";
+import { netWorthBreakdown } from "../networth";
 import { detectRecurring } from "../recurring/detect";
+import { reconcile } from "../recurring/reconcile";
 import { detectTransfers } from "../transfers";
 import { buildDemoData } from "./demo";
 
@@ -93,5 +96,59 @@ describe("the demo household, end to end", () => {
       const found = analyse(today).series.filter((s) => shops.test(s.merchant));
       expect(found.map((s) => `${today} ${s.merchant} ${s.interval}`)).toEqual([]);
     }
+  });
+});
+
+describe("the demo household's left-to-spend figure", () => {
+  // Reproduced by hand from the demo data for 2026-12-09:
+  //   spendable now  = chequing 3,412.87 - card owing 1,286.40          = 2,126.47
+  //   next payday    = Friday 2026-12-11 (last paid 2026-11-27, fortnightly)
+  //   before payday  = Rogers, 85.00, due 2026-12-10 (the only counted charge due)
+  //   left to spend  = 2,126.47 - 85.00                                 = 2,041.47
+  const { data, pairs } = analyse(TODAY);
+  const pairOf = new Map<string, string>();
+  pairs.forEach((p, i) => {
+    pairOf.set(p.outflowId, `pair${i}`);
+    pairOf.set(p.inflowId, `pair${i}`);
+  });
+  const transactions = data.transactions.map((t) => ({
+    ...t,
+    transferPairId: pairOf.get(t.id) ?? null,
+  }));
+  const detected = detectRecurring({ transactions, accounts: data.accounts, today: TODAY });
+  const stored = reconcile({ detected, existing: [], today: TODAY }).creates.map((c, i) => ({
+    ...c.series,
+    id: `s${i + 1}`,
+  }));
+  const rates = [{ date: "2026-12-08", from: "USD", to: "CAD", rate: 1.4 }];
+  const projection = projectCashFlow({
+    accounts: data.accounts,
+    series: stored,
+    rates,
+    today: TODAY,
+  });
+
+  test("matches the hand calculation", () => {
+    expect(projection).toMatchObject({
+      spendableNow: 212647,
+      horizon: "2026-12-11",
+      horizonReason: "payday",
+      committedTotal: 8500,
+      leftToSpend: 204147,
+      shortfall: false,
+    });
+    expect(projection.committed.map((c) => [c.label, c.date])).toEqual([["Rogers", "2026-12-10"]]);
+  });
+
+  test("leaves out the three unconfirmed series and says so", () => {
+    // Costco (one charge), Disney+ (two charges) and Toronto Hydro (variable).
+    expect(projection.awaitingReview).toBe(3);
+    expect(projection.chargesCounted).toBe(10);
+  });
+
+  test("net worth adds every account, converting the USD one", () => {
+    const breakdown = netWorthBreakdown(data.accounts, rates, TODAY);
+    // 3,412.87 + 8,500.00 + 24,310.55 + 14,500.00 + (5,120.00 USD x 1.4 = 7,168.00) - 1,286.40
+    expect(breakdown).toMatchObject({ assets: 5789142, liabilities: 128640, netWorth: 5660502 });
   });
 });

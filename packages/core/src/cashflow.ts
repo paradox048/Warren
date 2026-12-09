@@ -1,0 +1,239 @@
+import { addDays, addInterval, daysBetween, startOfNextMonth, type IsoDate } from "./dates";
+import { convertOn, type FxRate } from "./fx";
+import { displayMerchant } from "./merchants/normalise";
+import {
+  isCounted,
+  needsReview,
+  type Account,
+  type RecurringSeries,
+  type SeriesKind,
+} from "./model";
+import { money } from "./money";
+import { TOLERANCE_DAYS } from "./recurring/interval";
+import type { AlertDraft } from "./recurring/reconcile";
+
+/** How many days ahead the look-ahead shows. */
+export const LOOK_AHEAD_DAYS = 30;
+
+export type HorizonReason =
+  /** The horizon is the next expected payday. */
+  | "payday"
+  /** Pay was due today or earlier and has not posted yet, so the horizon is tomorrow. */
+  | "payday_due"
+  /** No regular income is known, so the horizon is the first day of next month. */
+  | "month_end";
+
+export interface ProjectedItem {
+  readonly seriesId: string;
+  readonly label: string;
+  readonly kind: SeriesKind;
+  /** Date the item is expected, or today when it is overdue. */
+  readonly date: IsoDate;
+  /** In the display currency. Negative for a charge, positive for income. */
+  readonly amount: number;
+  /** Expected before today and still not seen, but within its tolerance. */
+  readonly overdue: boolean;
+  /** Projected spendable balance once this item has happened. */
+  readonly balanceAfter: number;
+}
+
+export interface CashFlowProjection {
+  readonly currency: string;
+  readonly today: IsoDate;
+  /** Chequing balances minus credit card balances owed, across spending accounts. */
+  readonly spendableNow: number;
+  /** Commitments before this date count against "left to spend". The date itself does not. */
+  readonly horizon: IsoDate;
+  readonly horizonReason: HorizonReason;
+  readonly incomeSeriesId: string | null;
+  /** Charges, bills and savings expected before the horizon. */
+  readonly committed: readonly ProjectedItem[];
+  readonly committedTotal: number;
+  /** Spendable now minus committed. Negative means a shortfall. */
+  readonly leftToSpend: number;
+  /** Everything expected in the next thirty days, in order, with a running balance. */
+  readonly lookAhead: readonly ProjectedItem[];
+  readonly lowestBalance: number;
+  readonly lowestBalanceDate: IsoDate;
+  /** The running balance goes below zero before the horizon. */
+  readonly shortfall: boolean;
+  /** Number of recurring charges the figure is based on. */
+  readonly chargesCounted: number;
+  /** Number of possible recurring charges left out because the user has not confirmed them. */
+  readonly awaitingReview: number;
+}
+
+export interface CashFlowInput {
+  readonly accounts: readonly Account[];
+  readonly series: readonly RecurringSeries[];
+  readonly rates: readonly FxRate[];
+  readonly today: IsoDate;
+  /** Display currency. Defaults to CAD. */
+  readonly currency?: string;
+}
+
+interface Occurrence {
+  readonly date: IsoDate;
+  readonly overdue: boolean;
+}
+
+/**
+ * Expected dates of a series from today up to, but not including, `end` (spec 13.8).
+ *
+ * Dates are the last charge plus whole intervals. One that passed more than the
+ * tolerance ago without a charge was missed and is skipped. One that passed within the
+ * tolerance is overdue: still expected, and placed at today.
+ */
+export function upcomingOccurrences(
+  series: Pick<RecurringSeries, "lastDate" | "interval">,
+  today: IsoDate,
+  end: IsoDate,
+): Occurrence[] {
+  const tolerance = TOLERANCE_DAYS[series.interval];
+  const out: Occurrence[] = [];
+  for (let k = 1; k < 1000; k++) {
+    const expected = addInterval(series.lastDate, series.interval, k);
+    if (daysBetween(expected, today) > tolerance) continue; // missed
+    const overdue = expected < today;
+    const date = overdue ? today : expected;
+    if (date >= end) break;
+    out.push({ date, overdue });
+  }
+  return out;
+}
+
+/**
+ * Works out what is left to spend before the next payday, and what the next thirty days
+ * look like (spec 5.5 and 13.8).
+ *
+ * Pure arithmetic on the user's own data. It reads no clock and makes no recommendation.
+ */
+export function projectCashFlow(input: CashFlowInput): CashFlowProjection {
+  const currency = input.currency ?? "CAD";
+  const { today } = input;
+  const toDisplay = (amount: number, from: string) =>
+    convertOn(money(amount, from), currency, today, input.rates).amount;
+
+  const spending = new Map(input.accounts.filter((a) => a.isSpending).map((a) => [a.id, a]));
+  const spendableNow = [...spending.values()].reduce(
+    (total, a) => total + toDisplay(a.balance, a.currency),
+    0,
+  );
+
+  const onSpending = input.series.filter((s) => spending.has(s.accountId));
+  const counted = onSpending.filter(isCounted);
+  const income = counted.filter(
+    (s) => s.kind === "income" && spending.get(s.accountId)?.type !== "credit",
+  );
+  const outgoing = counted.filter((s) => s.kind !== "income");
+
+  // Horizon: the next payday of the largest regular income.
+  const lookAheadEnd = addDays(today, LOOK_AHEAD_DAYS);
+  let horizon = startOfNextMonth(today);
+  let horizonReason: HorizonReason = "month_end";
+  let incomeSeriesId: string | null = null;
+  const mainIncome = [...income].sort(
+    (a, b) =>
+      toDisplay(b.amount, b.currency) - toDisplay(a.amount, a.currency) || a.id.localeCompare(b.id),
+  )[0];
+  if (mainIncome) {
+    const next = upcomingOccurrences(mainIncome, today, addDays(today, 400))[0];
+    if (next) {
+      incomeSeriesId = mainIncome.id;
+      if (next.date > today) {
+        horizon = next.date;
+        horizonReason = "payday";
+      } else {
+        horizon = addDays(today, 1);
+        horizonReason = "payday_due";
+      }
+    }
+  }
+
+  // Everything expected up to whichever is later: the horizon or the look-ahead window.
+  const end = horizon > lookAheadEnd ? horizon : lookAheadEnd;
+  interface Pending extends Omit<ProjectedItem, "balanceAfter"> {
+    readonly order: number;
+  }
+  const pending: Pending[] = [];
+  for (const s of [...income, ...outgoing]) {
+    const isIncome = s.kind === "income";
+    for (const occurrence of upcomingOccurrences(s, today, end)) {
+      pending.push({
+        seriesId: s.id,
+        label: s.displayName ?? displayMerchant(s.merchant),
+        kind: s.kind,
+        date: occurrence.date,
+        amount: (isIncome ? 1 : -1) * toDisplay(s.amount, s.currency),
+        overdue: occurrence.overdue,
+        // On the same day, pay arrives before charges are taken.
+        order: isIncome ? 0 : 1,
+      });
+    }
+  }
+  pending.sort(
+    (a, b) =>
+      a.date.localeCompare(b.date) ||
+      a.order - b.order ||
+      a.amount - b.amount ||
+      a.seriesId.localeCompare(b.seriesId),
+  );
+
+  let balance = spendableNow;
+  let lowestBalance = spendableNow;
+  let lowestBalanceDate = today;
+  let lowestBeforeHorizon = spendableNow;
+  const timeline: ProjectedItem[] = pending.map((entry) => {
+    const { seriesId, label, kind, date, amount, overdue } = entry;
+    const item = { seriesId, label, kind, date, amount, overdue };
+    balance += item.amount;
+    if (item.date < lookAheadEnd && balance < lowestBalance) {
+      lowestBalance = balance;
+      lowestBalanceDate = item.date;
+    }
+    if (item.date < horizon && balance < lowestBeforeHorizon) lowestBeforeHorizon = balance;
+    return { ...item, balanceAfter: balance };
+  });
+
+  const committed = timeline.filter((item) => item.kind !== "income" && item.date < horizon);
+  const committedTotal = committed.reduce((total, item) => total - item.amount, 0);
+
+  return {
+    currency,
+    today,
+    spendableNow,
+    horizon,
+    horizonReason,
+    incomeSeriesId,
+    committed,
+    committedTotal,
+    leftToSpend: spendableNow - committedTotal,
+    lookAhead: timeline.filter((item) => item.date < lookAheadEnd),
+    lowestBalance,
+    lowestBalanceDate,
+    shortfall: lowestBeforeHorizon < 0,
+    chargesCounted: outgoing.length,
+    awaitingReview: onSpending.filter(needsReview).length,
+  };
+}
+
+/** Every open shortfall alert has a key starting with this, so it can be resolved later. */
+export const SHORTFALL_KEY_PREFIX = "shortfall|";
+
+/**
+ * The alert to raise for a projection, if any. One alert per pay period: the key is the
+ * horizon, so the same shortfall is not announced again on every sync. When this
+ * returns null, any open shortfall alert should be marked resolved.
+ */
+export function shortfallAlert(projection: CashFlowProjection): AlertDraft | null {
+  if (!projection.shortfall) return null;
+  return {
+    type: "shortfall",
+    seriesRef: null,
+    dedupeKey: `${SHORTFALL_KEY_PREFIX}${projection.horizon}`,
+    message:
+      projection.horizonReason === "month_end"
+        ? "Your known charges before the end of the month come to more than you have available."
+        : "Your known charges before your next payday come to more than you have available.",
+  };
+}

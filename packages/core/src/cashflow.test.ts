@@ -1,0 +1,370 @@
+import { describe, expect, test } from "vitest";
+import { projectCashFlow, shortfallAlert, upcomingOccurrences } from "./cashflow";
+import type { FxRate } from "./fx";
+import type { Account, RecurringSeries } from "./model";
+
+const TODAY = "2026-12-09"; // a Wednesday
+
+const chequing: Account = {
+  id: "chq",
+  connectionId: null,
+  name: "Chequing",
+  type: "chequing",
+  registeredType: "none",
+  currency: "CAD",
+  balance: 300000,
+  balanceAsOf: TODAY,
+  isSpending: true,
+};
+const card: Account = { ...chequing, id: "card", name: "Visa", type: "credit", balance: -80000 };
+const savings: Account = {
+  ...chequing,
+  id: "sav",
+  name: "Savings",
+  type: "savings",
+  balance: 900000,
+  isSpending: false,
+};
+
+let seq = 0;
+function series(overrides: Partial<RecurringSeries>): RecurringSeries {
+  seq += 1;
+  return {
+    id: `s${seq}`,
+    accountId: "card",
+    merchant: "NETFLIX",
+    displayName: null,
+    kind: "subscription",
+    direction: "outflow",
+    interval: "monthly",
+    amount: 1899,
+    currency: "CAD",
+    amountKind: "fixed",
+    confidence: "high",
+    status: "active",
+    confirmed: false,
+    lastDate: "2026-11-20",
+    nextDate: "2026-12-20",
+    occurrences: 6,
+    ...overrides,
+  };
+}
+/** Fortnightly pay of $2,400, last paid 2026-11-27, so next due Friday 2026-12-11. */
+const pay = (overrides: Partial<RecurringSeries> = {}) =>
+  series({
+    accountId: "chq",
+    merchant: "ACME WIDGETS LTD",
+    kind: "income",
+    direction: "income",
+    interval: "biweekly",
+    amount: 240000,
+    lastDate: "2026-11-27",
+    nextDate: "2026-12-11",
+    ...overrides,
+  });
+
+function project(
+  list: RecurringSeries[],
+  accounts: Account[] = [chequing, card],
+  today = TODAY,
+  rates: FxRate[] = [],
+) {
+  return projectCashFlow({ accounts, series: list, rates, today });
+}
+
+describe("spendable now", () => {
+  test("is chequing minus what is owed on the card", () => {
+    expect(project([]).spendableNow).toBe(220000);
+  });
+
+  test("ignores accounts not flagged as spending", () => {
+    expect(project([], [chequing, card, savings]).spendableNow).toBe(220000);
+  });
+
+  test("converts a USD spending account at the latest rate", () => {
+    const usd: Account = { ...chequing, id: "usd", currency: "USD", balance: 100000 };
+    const rates: FxRate[] = [{ date: "2026-12-08", from: "USD", to: "CAD", rate: 1.4 }];
+    expect(project([], [chequing, usd], TODAY, rates).spendableNow).toBe(440000);
+  });
+});
+
+describe("a normal pay cycle", () => {
+  const netflix = series({ lastDate: "2026-11-10", nextDate: "2026-12-10" }); // due tomorrow
+  const rent = series({
+    accountId: "chq",
+    merchant: "E-TRANSFER M PATEL",
+    kind: "bill",
+    amount: 195000,
+    lastDate: "2026-12-01",
+  }); // next 2027-01-01
+  const spotify = series({ merchant: "SPOTIFY", amount: 1199, lastDate: "2026-11-14" }); // due 12-14, after payday
+  const result = project([pay(), netflix, rent, spotify]);
+
+  test("the horizon is the next payday", () => {
+    expect(result).toMatchObject({ horizon: "2026-12-11", horizonReason: "payday" });
+    expect(result.incomeSeriesId).toBe(result.lookAhead.find((i) => i.kind === "income")?.seriesId);
+  });
+
+  test("only charges before payday are committed", () => {
+    expect(result.committed.map((c) => [c.label, c.date, c.amount])).toEqual([
+      ["Netflix", "2026-12-10", -1899],
+    ]);
+    expect(result.committedTotal).toBe(1899);
+    expect(result.leftToSpend).toBe(220000 - 1899);
+  });
+
+  test("the look-ahead lists thirty days in order with a running balance", () => {
+    expect(result.lookAhead.map((i) => [i.date, i.label, i.amount, i.balanceAfter])).toEqual([
+      ["2026-12-10", "Netflix", -1899, 218101],
+      ["2026-12-11", "Acme Widgets Ltd", 240000, 458101],
+      ["2026-12-14", "Spotify", -1199, 456902],
+      ["2026-12-25", "Acme Widgets Ltd", 240000, 696902],
+      ["2027-01-01", "E-Transfer M Patel", -195000, 501902],
+    ]);
+  });
+
+  test("the lowest point and its date are reported", () => {
+    expect(result).toMatchObject({
+      lowestBalance: 218101,
+      lowestBalanceDate: "2026-12-10",
+      shortfall: false,
+    });
+  });
+
+  test("says how many charges the figure rests on", () => {
+    expect(result).toMatchObject({ chargesCounted: 3, awaitingReview: 0 });
+  });
+});
+
+describe("boundaries", () => {
+  test("a charge due on payday itself is not committed, and is taken after the pay", () => {
+    const onPayday = series({ lastDate: "2026-11-11", nextDate: "2026-12-11" });
+    const result = project([pay(), onPayday]);
+    expect(result.committed).toEqual([]);
+    expect(result.leftToSpend).toBe(220000);
+    expect(result.lookAhead.slice(0, 2).map((i) => [i.kind, i.balanceAfter])).toEqual([
+      ["income", 460000],
+      ["subscription", 458101],
+    ]);
+  });
+
+  test("a charge due today is committed", () => {
+    const dueToday = series({ lastDate: "2026-11-09", nextDate: "2026-12-09" });
+    const result = project([pay(), dueToday]);
+    expect(result.committed.map((c) => [c.date, c.overdue])).toEqual([["2026-12-09", false]]);
+  });
+
+  test("an overdue charge within tolerance is still committed, shown at today", () => {
+    // Due 2026-12-06, three days ago; monthly tolerance is four days.
+    const late = series({ lastDate: "2026-11-06", nextDate: "2026-12-06" });
+    const result = project([pay(), late]);
+    expect(result.committed.map((c) => [c.date, c.overdue])).toEqual([["2026-12-09", true]]);
+    expect(result.leftToSpend).toBe(220000 - 1899);
+  });
+
+  test("a charge more than its tolerance late is treated as missed, not committed", () => {
+    // Due 2026-12-04, five days ago.
+    const missed = series({ lastDate: "2026-11-04", nextDate: "2026-12-04" });
+    const result = project([pay(), missed]);
+    expect(result.committed).toEqual([]);
+    // Its following occurrence still appears in the look-ahead.
+    expect(result.lookAhead.filter((i) => i.kind === "subscription").map((i) => i.date)).toEqual([
+      "2027-01-04",
+    ]);
+  });
+
+  test("a charge already posted today is not counted twice", () => {
+    // The charge posted today, so lastDate is today and it is already in the balance.
+    const postedToday = series({ lastDate: TODAY, nextDate: "2027-01-09" });
+    expect(project([pay(), postedToday]).committed).toEqual([]);
+  });
+});
+
+describe("the horizon", () => {
+  test("with no known income it is the first day of next month", () => {
+    const rent = series({ accountId: "chq", kind: "bill", amount: 195000, lastDate: "2026-12-01" });
+    const midMonth = series({ lastDate: "2026-11-20" });
+    const result = project([rent, midMonth]);
+    expect(result).toMatchObject({
+      horizon: "2027-01-01",
+      horizonReason: "month_end",
+      incomeSeriesId: null,
+    });
+    // December 20 is before the horizon; the January 1 rent is not.
+    expect(result.committed.map((c) => c.date)).toEqual(["2026-12-20"]);
+  });
+
+  test("when pay is due today but has not posted, the horizon is tomorrow", () => {
+    const result = project([pay({ lastDate: "2026-11-25", nextDate: "2026-12-09" })]);
+    expect(result).toMatchObject({ horizon: "2026-12-10", horizonReason: "payday_due" });
+  });
+
+  test("when pay is a day late, the horizon is still tomorrow", () => {
+    const result = project([pay({ lastDate: "2026-11-24", nextDate: "2026-12-08" })]);
+    expect(result).toMatchObject({ horizon: "2026-12-10", horizonReason: "payday_due" });
+  });
+
+  test("once pay is past its tolerance, the horizon moves to the following payday", () => {
+    // Due 2026-12-04 (five days ago; fortnightly tolerance is two). Next is 2026-12-18.
+    const result = project([pay({ lastDate: "2026-11-20", nextDate: "2026-12-04" })]);
+    expect(result).toMatchObject({ horizon: "2026-12-18", horizonReason: "payday" });
+  });
+
+  test("uses the largest regular income when there are several", () => {
+    const sideJob = pay({
+      merchant: "SIDE GIG",
+      amount: 30000,
+      interval: "weekly",
+      lastDate: "2026-12-07",
+      nextDate: "2026-12-14",
+    });
+    const result = project([sideJob, pay()]);
+    expect(result.horizon).toBe("2026-12-11");
+    // The smaller income still appears in the look-ahead.
+    expect(result.lookAhead.some((i) => i.label === "Side Gig" && i.date === "2026-12-14")).toBe(
+      true,
+    );
+  });
+
+  test("income seen only twice does not set the horizon until confirmed", () => {
+    const unsure = pay({ confidence: "low" });
+    expect(project([unsure]).horizonReason).toBe("month_end");
+    expect(project([{ ...unsure, confirmed: true }]).horizonReason).toBe("payday");
+  });
+
+  test("regular credits on a credit card are never treated as pay", () => {
+    const refund = pay({ accountId: "card" });
+    expect(project([refund]).horizonReason).toBe("month_end");
+  });
+});
+
+describe("which series count", () => {
+  const dueTomorrow = { lastDate: "2026-11-10", nextDate: "2026-12-10" };
+
+  test("review-queue series are left out and counted as awaiting review", () => {
+    const result = project([pay(), series({ ...dueTomorrow, confidence: "low" })]);
+    expect(result.committed).toEqual([]);
+    expect(result).toMatchObject({ chargesCounted: 0, awaitingReview: 1 });
+  });
+
+  test("a confirmed low-confidence series counts", () => {
+    const result = project([pay(), series({ ...dueTomorrow, confidence: "low", confirmed: true })]);
+    expect(result.committedTotal).toBe(1899);
+  });
+
+  test.each(["dismissed", "cancelled", "ended"] as const)("%s series are left out", (status) => {
+    expect(project([pay(), series({ ...dueTomorrow, status })]).committed).toEqual([]);
+  });
+
+  test("a series on an account that is not a spending account is ignored", () => {
+    const result = project(
+      [pay(), series({ ...dueTomorrow, accountId: "sav" })],
+      [chequing, card, savings],
+    );
+    expect(result.committed).toEqual([]);
+    expect(result.chargesCounted).toBe(0);
+  });
+
+  test("a regular saving counts as committed", () => {
+    const tfsa = series({
+      accountId: "chq",
+      merchant: "TRANSFER TO QUESTRADE TFSA",
+      kind: "saving",
+      direction: "saving",
+      amount: 60000,
+      ...dueTomorrow,
+    });
+    expect(project([pay(), tfsa]).committedTotal).toBe(60000);
+  });
+
+  test("a user's name for a series is used as its label", () => {
+    const renamed = series({ ...dueTomorrow, displayName: "Family Netflix" });
+    expect(project([pay(), renamed]).committed[0]?.label).toBe("Family Netflix");
+  });
+});
+
+describe("currency", () => {
+  test("a series on a USD account is converted at the latest rate", () => {
+    const usdCard: Account = { ...card, id: "usdcard", currency: "USD", balance: 0 };
+    const rates: FxRate[] = [
+      { date: "2026-12-01", from: "USD", to: "CAD", rate: 1.38 },
+      { date: "2026-12-08", from: "USD", to: "CAD", rate: 1.4 },
+    ];
+    const sub = series({
+      accountId: "usdcard",
+      currency: "USD",
+      amount: 2000,
+      lastDate: "2026-11-10",
+    });
+    const result = project([pay(), sub], [chequing, usdCard], TODAY, rates);
+    expect(result.committed[0]?.amount).toBe(-2800);
+  });
+});
+
+describe("shortfall", () => {
+  const tight: Account = { ...chequing, balance: 50000 };
+  const rent = series({
+    accountId: "chq",
+    kind: "bill",
+    amount: 195000,
+    lastDate: "2026-11-10",
+    nextDate: "2026-12-10",
+  });
+
+  test("a commitment larger than what is available gives a negative figure", () => {
+    const result = project([pay(), rent], [tight]);
+    expect(result).toMatchObject({
+      leftToSpend: 50000 - 195000,
+      shortfall: true,
+      lowestBalance: -145000,
+      lowestBalanceDate: "2026-12-10",
+    });
+  });
+
+  test("raises one alert per pay period", () => {
+    const alert = shortfallAlert(project([pay(), rent], [tight]));
+    expect(alert).toMatchObject({ type: "shortfall", dedupeKey: "shortfall|2026-12-11" });
+    expect(alert?.message).toContain("next payday");
+  });
+
+  test("no alert when the money is there", () => {
+    expect(shortfallAlert(project([pay(), rent]))).toBeNull();
+  });
+
+  test("a dip below zero after payday is not a shortfall before payday", () => {
+    // Rent of $5,000 falls after the horizon; nothing is short before it.
+    const bigLater = series({
+      accountId: "chq",
+      kind: "bill",
+      amount: 500000,
+      lastDate: "2026-11-20",
+    });
+    const result = project([pay(), bigLater], [tight]);
+    expect(result.shortfall).toBe(false);
+    expect(result.lowestBalance).toBeLessThan(0);
+  });
+
+  test("being overdrawn already is a shortfall", () => {
+    expect(project([pay()], [{ ...chequing, balance: -5000 }]).shortfall).toBe(true);
+  });
+});
+
+describe("upcomingOccurrences", () => {
+  test("a charge on the 31st keeps its day after a short month", () => {
+    const dates = upcomingOccurrences(
+      { lastDate: "2027-01-31", interval: "monthly" },
+      "2027-02-01",
+      "2027-05-01",
+    );
+    expect(dates.map((d) => d.date)).toEqual(["2027-02-28", "2027-03-31", "2027-04-30"]);
+  });
+
+  test("the end date is excluded", () => {
+    const dates = upcomingOccurrences(
+      { lastDate: "2026-12-01", interval: "weekly" },
+      "2026-12-02",
+      "2026-12-15",
+    );
+    expect(dates.map((d) => d.date)).toEqual(["2026-12-08"]);
+  });
+});

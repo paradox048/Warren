@@ -127,7 +127,7 @@ export function buildDemoData(today: IsoDate): DemoData {
   for (const date of monthly(9)) add(A.card, date, -11.99, "SPOTIFY P1A2B3C4D5 STOCKHOLM");
   for (const date of monthly(4)) add(A.card, date, -3.99, "APPLE.COM/BILL 866-712-7753 ON");
   for (const date of monthly(19)) add(A.card, date, -10.99, "APPLE.COM/BILL 866-712-7753 ON");
-  for (const date of monthly(12)) add(A.card, date, -85, "ROGERS 888-764-3771 ON");
+  for (const date of monthly(10)) add(A.card, date, -85, "ROGERS 888-764-3771 ON");
   const chatgpt = [
     27.41, 27.63, 27.12, 27.88, 27.5, 27.71, 27.36, 27.94, 27.22, 27.58, 27.8, 27.45, 27.67, 27.3,
   ];
