@@ -1,0 +1,823 @@
+# Warren: engineering design
+
+Date: 2026-12-09
+Status: awaiting review
+
+This document records how Warren is built and why. Each decision lists what was
+chosen, the reasoning, and the alternatives that were turned down. The feature
+scope for the first phase lives in
+[the Phase 1 spec](superpowers/specs/2026-12-09-warren-phase-1-design.md); this
+document covers the engineering behind it and is meant to stay current as the
+system grows.
+
+## Contents
+
+1. [What Warren is](#1-what-warren-is)
+2. [Principles that drive the design](#2-principles-that-drive-the-design)
+3. [System overview](#3-system-overview)
+4. [Tech stack](#4-tech-stack)
+5. [Repository layout](#5-repository-layout)
+6. [Data aggregation](#6-data-aggregation)
+7. [Sync engine](#7-sync-engine)
+8. [Domain logic](#8-domain-logic)
+9. [Data model](#9-data-model)
+10. [API](#10-api)
+11. [Sign-in and authorisation](#11-sign-in-and-authorisation)
+12. [Security and privacy](#12-security-and-privacy)
+13. [Web client](#13-web-client)
+14. [Mobile path](#14-mobile-path)
+15. [Testing](#15-testing)
+16. [Development and deployment](#16-development-and-deployment)
+17. [Costs](#17-costs)
+18. [Risks](#18-risks)
+19. [Decision log](#19-decision-log)
+
+---
+
+## 1. What Warren is
+
+Warren is a personal finance tracker for Canadians. It connects bank, credit
+card and brokerage accounts, and leads with one question banks answer badly:
+*what am I committed to paying?*
+
+It is intended to become a product for other people, starting with Canadians
+who manage their own investments. The first user is the founder, with CIBC and
+Questrade accounts. The repository is named BunnyBank; the product is named
+Warren.
+
+## 2. Principles that drive the design
+
+Three ideas explain most of the choices below.
+
+### 2.1 Change 3%, keep the rest
+
+Warren copies the layout people already know from Monarch and Mint: accounts,
+transactions, net worth. Reinventing that costs effort and confuses users. The
+effort goes into three differences:
+
+1. **Subscription-first home screen** instead of a budget.
+2. **Canada-first**: Canadian institutions, CAD, registered accounts.
+3. **Sync that never dead-ends**: a broken connection always has a fallback.
+
+Engineering consequence: use well-known, boring technology for the 97% and
+spend the complexity budget on recurring detection, the provider layer and the
+import fallback.
+
+### 2.2 Asymmetric upside
+
+Prefer work whose cost is small and capped but whose value is open-ended, and
+avoid work that is expensive before the core is proven.
+
+| Decision | Capped cost | Open-ended value |
+|---|---|---|
+| Provider interface | A little structure up front | Every future institution is an add-on |
+| Own recurring detector | Pure computation | The feature that pays for the product |
+| API-first server | Slightly more code than direct page queries | A mobile app without a backend rewrite |
+| Multi-currency from day one | An extra column and a rates table | Avoids rewriting every table later |
+| `user_id` on every row from day one | Trivial | Avoids the single-user-to-multi-user rewrite |
+
+Declined on the same reasoning: writing our own bank scrapers, building mobile
+apps before the core works, billing before there are users.
+
+### 2.3 Pure core, thin edges
+
+The logic that makes Warren valuable (detecting recurring charges, pairing
+transfers, computing net worth) is written as plain functions: data in, data
+out, no database and no network. Everything that talks to the outside world
+sits at the edges. This makes the valuable part easy to test, easy to reuse on
+a phone, and immune to changes in providers.
+
+## 3. System overview
+
+```mermaid
+flowchart LR
+  subgraph Clients
+    W[Web app]
+    M[Mobile app, Phase 3]
+  end
+
+  subgraph Server["Next.js server"]
+    API[HTTP API /api/v1]
+    AUTH[Sign-in]
+    SYNC[Sync engine]
+    JOBS[Scheduler]
+  end
+
+  subgraph Core["packages/core (pure)"]
+    REC[Recurring detector]
+    TRF[Transfer detector]
+    NW[Net worth]
+  end
+
+  subgraph Providers["packages/providers"]
+    P1[Plaid adapter]
+    P2[SnapTrade adapter]
+    P3[Import adapter]
+    P4[Manual adapter]
+  end
+
+  DB[(PostgreSQL)]
+  PLAID[Plaid]
+  SNAP[SnapTrade]
+  BOC[Bank of Canada rates]
+
+  W --> API
+  M --> API
+  API --> AUTH
+  API --> DB
+  API --> SYNC
+  JOBS --> SYNC
+  SYNC --> P1 & P2 & P3 & P4
+  SYNC --> REC & TRF & NW
+  SYNC --> DB
+  P1 --> PLAID
+  P2 --> SNAP
+  PLAID -. webhooks .-> API
+  SNAP -. webhooks .-> API
+  JOBS --> BOC
+```
+
+**How data moves:**
+
+1. The user connects an institution. The provider's own hosted login handles
+   credentials; Warren receives a token.
+2. The sync engine asks the provider adapter for accounts and activity.
+3. The engine converts the results to Warren's common model, removes
+   duplicates and writes them to the database.
+4. The engine runs the pure core over the stored data: transfers, then
+   recurring series, then a balance snapshot.
+5. Clients read results through the API.
+
+The clients and the core never talk to a provider. Only the sync engine does,
+and only through the provider interface.
+
+## 4. Tech stack
+
+### 4.1 Summary
+
+| Layer | Choice |
+|---|---|
+| Language | TypeScript, strict mode |
+| Runtime | Node.js LTS |
+| Monorepo | pnpm workspaces |
+| Web framework | Next.js (App Router) |
+| API | Next.js route handlers, REST under `/api/v1` |
+| Validation | Zod |
+| Database | PostgreSQL |
+| Database access | Drizzle ORM and Drizzle migrations |
+| Sign-in | Better Auth (self-hosted) |
+| Client data fetching | TanStack Query |
+| Styling | Tailwind CSS |
+| Charts | Recharts |
+| Background jobs | pg-boss (queue stored in PostgreSQL) |
+| Bank data | Plaid |
+| Brokerage data | SnapTrade |
+| Exchange rates | Bank of Canada Valet API |
+| Tests | Vitest; Playwright for end-to-end |
+| Local services | Docker Compose (PostgreSQL only) |
+| Mobile, Phase 3 | Expo (React Native) |
+
+### 4.2 Language: TypeScript everywhere
+
+**Why.** One language covers the server, the web client, the shared logic and
+the future phone app. The types for an account or a transaction are written
+once and checked at every boundary. For a solo developer this removes a whole
+class of mismatch bugs and halves the context-switching.
+
+**Turned down.**
+- *Python server with a TypeScript front end.* Python has strong data
+  libraries, but Warren's analysis is date arithmetic and grouping, not
+  statistics. Two languages means two sets of types kept in step by hand.
+- *Go or Rust server.* Faster, but Warren is limited by provider response
+  times, not by its own processing. The speed would buy nothing.
+
+### 4.3 Web framework: Next.js
+
+**Why.** It serves pages and API routes from one deployable unit, it is the
+most widely used React framework so help and hosting are easy to find, and it
+deploys to many hosts.
+
+**Constraint we impose.** Next.js allows pages to query the database directly.
+Warren does not use that. Pages fetch through `/api/v1` like any other client
+(see [section 10](#10-api)).
+
+**Turned down.**
+- *Separate API server (Fastify, Hono, NestJS) plus a separate front end.*
+  Cleaner separation, but two deployables and two build pipelines for one
+  developer. The API routes can be lifted into a standalone server later
+  without changing their contracts, because they hold no page logic.
+- *Remix, SvelteKit.* Capable, but they share less with React Native, which is
+  the planned mobile route.
+
+### 4.4 Database: PostgreSQL
+
+**Why.** Financial data is relational: users own connections, which own
+accounts, which own transactions. PostgreSQL gives real transactions (a sync
+either fully lands or does not), strict types, good date and aggregate
+functions for net worth history, and row-level security as a second line of
+defence in Phase 3. Every host offers it.
+
+**Turned down.**
+- *SQLite.* Ideal for a single-user local app, and it was the right answer had
+  Warren stayed personal. It becomes awkward with many concurrent users and
+  background workers.
+- *MongoDB or another document store.* The data has a fixed shape and many
+  joins. A document store gives up integrity checks that money data needs.
+- *Firebase, Supabase as the whole backend.* Fast to start, but they pull
+  logic into vendor-specific rules. Supabase remains an option purely as a
+  PostgreSQL host.
+
+### 4.5 Database access: Drizzle
+
+**Why.** The schema is written in TypeScript, so table definitions and
+application types cannot drift apart. Queries read like SQL, which matters for
+the aggregate queries behind net worth. It has no heavyweight runtime.
+
+**Turned down.**
+- *Prisma.* More popular and easier for simple reads and writes, but its
+  query language is awkward for grouped and windowed queries, and it adds a
+  separate schema language and a generated client.
+- *Raw SQL.* Full control, no type safety on results.
+
+### 4.6 API style: REST with shared Zod schemas
+
+**Why.** Plain HTTP and JSON can be called from a browser, a phone, a script
+or a future partner. Zod schemas in `packages/core` describe every request and
+response; the server validates with them and the client derives its types from
+them, so both ends stay in step without code generation.
+
+**Turned down.**
+- *tRPC.* Excellent type safety with less code, but it ties clients to
+  TypeScript and to its own transport. If a native Swift app or a public API
+  is ever wanted, REST is already there.
+- *GraphQL.* Solves over-fetching across many client types. Warren has two
+  clients with near-identical needs; the extra schema layer is not earned.
+- *Next.js server actions.* Convenient for the web, unusable from a phone app.
+
+### 4.7 Sign-in: Better Auth
+
+**Why.** It runs inside our server and stores users in our PostgreSQL
+database, so the user list is not held by a third party. It supports cookie
+sessions for the web and bearer tokens for the phone app, and has an Expo
+integration. For a product holding financial data, "your identity never leaves
+our database" is a simpler privacy position.
+
+**Turned down.**
+- *Clerk, Auth0.* Faster to add and well polished, but the user list lives
+  with the vendor and pricing is per active user.
+- *Auth.js (NextAuth).* Mature, but designed around browser sessions; phone
+  support takes extra work.
+- *Writing our own.* Password handling is a place where mistakes are costly
+  and invisible.
+
+### 4.8 Background jobs: pg-boss
+
+**Why.** Sync runs must happen daily, retry on failure and never overlap for
+the same connection. pg-boss keeps its queue inside PostgreSQL, so there is no
+extra service to run. Scheduling, retries with backoff and "one job per
+connection at a time" are built in.
+
+**Turned down.**
+- *BullMQ with Redis.* The standard choice, but it adds a second data store
+  to run and back up.
+- *A plain timer inside the server.* Loses jobs on restart and cannot prevent
+  overlap across multiple server instances.
+- *Hosted schedulers (Vercel Cron, Inngest).* Tie the design to one host.
+  Reconsider at deployment time.
+
+**Hosting note.** pg-boss needs a long-running process. Serverless hosts do
+not provide one, which affects the hosting choice in
+[section 16](#16-development-and-deployment).
+
+### 4.9 Web client libraries
+
+- **TanStack Query** handles fetching, caching and refetching from the API.
+  It also runs in React Native, so the data layer is reused on the phone.
+- **Tailwind CSS** keeps styling next to the markup with no separate
+  stylesheet to maintain. Its React Native equivalent (NativeWind) makes the
+  later port easier.
+- **Recharts** covers the net worth line and breakdown charts with little
+  code. Replaceable if the charts outgrow it.
+
+### 4.10 Package manager: pnpm workspaces
+
+**Why.** The repo holds several packages that depend on each other. pnpm links
+them without publishing, installs quickly and refuses imports of undeclared
+dependencies, which enforces the dependency rule in section 5.
+
+**Turned down.**
+- *npm workspaces.* Works, but slower and looser about undeclared imports.
+- *Turborepo or Nx on top.* Build caching is worthwhile for large teams. Add
+  Turborepo later if builds get slow; it layers over pnpm without changes.
+
+## 5. Repository layout
+
+```
+apps/
+  web/            Next.js app: pages, API routes, sync engine, job workers
+  mobile/         empty until Phase 3 (Expo)
+packages/
+  core/           types, Zod schemas, money helpers, detectors, API client
+  providers/      Provider interface and the four adapters
+  db/             Drizzle schema, migrations, query functions
+docs/
+```
+
+**Dependency rule.**
+
+```
+core        depends on nothing in the repo
+providers   depends on core
+db          depends on core
+web         depends on core, providers, db
+mobile      depends on core only
+```
+
+**Why this split.**
+
+- `core` has no server-only dependencies, so it runs unchanged on a phone. The
+  recurring detector can run on a device if that is ever useful.
+- `providers` is isolated because it is the part most likely to change:
+  aggregators alter their APIs, new ones appear, pricing shifts.
+- `db` is separate so that only one package knows table and column names.
+- `mobile` may depend only on `core`. It can never reach the database or a
+  provider secret, by construction.
+
+## 6. Data aggregation
+
+This is the highest-risk area and the one where competitors draw the most
+complaints.
+
+### 6.1 Strategy: several providers behind one interface
+
+No single aggregator covers Canadian banks and Canadian brokerages well.
+Warren uses a specialist for each and hides the difference behind an
+interface:
+
+```ts
+interface Provider {
+  id: "plaid" | "snaptrade" | "import" | "manual";
+  beginConnect(userId: string): Promise<ConnectSession>;
+  completeConnect(userId: string, payload: unknown): Promise<ConnectionRef>;
+  fetchAccounts(conn: ConnectionRef): Promise<RawAccount[]>;
+  fetchActivity(conn: ConnectionRef, cursor?: string): Promise<ActivityPage>;
+  fetchHoldings?(conn: ConnectionRef): Promise<RawHolding[]>;
+}
+```
+
+The rest of the system knows only this interface. Swapping Plaid for another
+aggregator, or adding a direct Questrade adapter, touches one file.
+
+### 6.2 Banks and cards: Plaid
+
+**Why.** Plaid supports CIBC in Canada, including transactions. Its sync
+endpoint returns only what changed since a cursor, which makes daily refreshes
+cheap and makes de-duplication straightforward. The trial plan gives real data
+for up to 10 connections at no cost, enough to build and prove Phase 1.
+
+**Turned down.**
+- *Flinks.* Canadian and strong on local coverage, but sold to businesses
+  through sales contracts, with no self-serve developer tier.
+- *MX, Finicity.* Enterprise sales only.
+- *SimpleFIN Bridge.* Cheap and friendly to personal projects, but Canadian
+  coverage is thin and it is not built for distributing a product.
+- *Scraping the bank's website.* Breaks whenever the bank changes a page,
+  requires storing bank passwords, and violates the bank's terms.
+
+### 6.3 Brokerages: SnapTrade
+
+**Why.** SnapTrade specialises in brokerages and supports Questrade as a
+generally available integration using Questrade's own OAuth login. It also
+covers Wealthsimple and reports Canadian registered account types. Access is
+read-only.
+
+**Turned down.**
+- *Plaid Investments.* One integration instead of two, but Canadian brokerage
+  coverage is Plaid's weak area, and brokerage sync failures are the most
+  common complaint about Monarch.
+- *Questrade's own API directly.* Free and works well for one person, but
+  each user would need to generate their own API token, which is not a
+  workable sign-up flow for a product, and it covers one brokerage only. It
+  remains a possible extra adapter.
+
+### 6.4 Fallback: statement import
+
+Two parsers: CIBC's CSV export, and OFX/QFX, the standard download format most
+Canadian banks offer. Import is a provider like any other, so imported and
+synced data flow through the same pipeline and de-duplication.
+
+This is deliberate product strategy, not only a safety net. When an aggregator
+connection fails, the user still gets their data in.
+
+A column-mapping screen for arbitrary spreadsheets was turned down for
+Phase 1: a large piece of interface for a rare case.
+
+### 6.5 Manual accounts
+
+A house, a car, cash, a private loan. Implemented as a provider with no
+fetching, so net worth is complete without special cases elsewhere.
+
+## 7. Sync engine
+
+### 7.1 Triggers
+
+| Trigger | Purpose |
+|---|---|
+| Daily schedule | Baseline freshness for every connection |
+| Provider webhook | Sync early when the provider says new data is ready |
+| "Refresh now" | User-initiated |
+| After connect or import | Immediate first load |
+
+All four enqueue the same job. pg-boss guarantees one running job per
+connection, so a webhook arriving mid-sync cannot cause a double write.
+
+**Why not real-time.** Banks post transactions in daily batches. Polling more
+often costs provider calls and returns nothing new.
+
+### 7.2 Pipeline
+
+```
+fetch (provider) → normalise → de-duplicate → write (one DB transaction)
+  → detect transfers → detect recurring → snapshot balances → raise alerts
+```
+
+The write is a single database transaction: a failed sync leaves the previous
+state intact and never half-applies.
+
+### 7.3 De-duplication
+
+The same real-world transaction can arrive twice: from a re-run sync, or from
+both a sync and an imported statement.
+
+- Each transaction stores the provider's id when one exists.
+- Each also stores a **fingerprint**: a hash of account, date, amount and
+  normalised description.
+- An incoming row is skipped if its provider id or its fingerprint already
+  exists on that account.
+- Two real, identical same-day charges (two coffees at the same price) are
+  preserved by counting occurrences within the incoming batch: if the batch
+  contains two and the database has one, one is added.
+
+**Why fingerprints instead of provider ids alone.** Imported statements have
+no provider ids, and the import fallback is a core feature.
+
+**Known limit.** A pending transaction can change amount or date when it
+posts. Plaid reports this explicitly as a removal plus an addition, which the
+engine follows. Imported files contain posted transactions only.
+
+### 7.4 Connection health
+
+Every run records status, time, error code and a plain-language reason on the
+connection.
+
+| State | Meaning | What the user sees |
+|---|---|---|
+| `healthy` | Last run succeeded | Last-synced time |
+| `degraded` | Temporary failure, retrying | Nothing until three failures in a row |
+| `needs_reconnect` | Login expired or access revoked | Reconnect, or import a statement |
+
+Existing data is always kept and shown with its date.
+
+## 8. Domain logic
+
+All of this lives in `packages/core` as pure functions.
+
+### 8.1 Why Warren has its own recurring detector
+
+Plaid sells a recurring-transactions add-on. Warren does not use it:
+
+- It would not see imported or manually added data, so the fallback path
+  would lose the headline feature.
+- It adds a per-connection fee to the core feature.
+- Detection quality is the product. It needs to be tunable and testable by
+  us.
+
+### 8.2 Transfer detection
+
+Runs first, because a monthly credit card payment looks exactly like a
+subscription.
+
+Pairs an outflow in one of the user's accounts with an inflow in another: same
+amount, same currency, opposite sign, dates within three days. Paired rows are
+marked as transfers and excluded from recurring detection and spending.
+
+### 8.3 Recurring detection
+
+1. **Normalise the merchant.** Strip reference numbers, store numbers,
+   locations and processor prefixes. Prefer the provider's merchant name.
+2. **Group** by merchant and account.
+3. **Fit an interval**: weekly, two-weekly, monthly, quarterly or yearly. At
+   least three charges are needed (two for quarterly and yearly), with gaps
+   inside a tolerance (monthly: plus or minus four days).
+4. **Check amounts.** Amounts within 15% count as one series; a shift in an
+   otherwise regular series is recorded as a price change.
+5. **Score confidence.** Regular and stable is high. Irregular, variable, or
+   matched only by name is low.
+6. **Known-merchant list.** Lets a single charge, such as a yearly renewal,
+   be proposed. Always low confidence.
+7. **Classify** as a subscription (cancellable) or a bill (fixed commitment).
+
+High-confidence series show on the home screen at once. Low-confidence series
+go to a review queue.
+
+**Why rules instead of a machine-learning model.** Rules are explainable ("we
+saw this charge on the 3rd of each of the last four months"), testable with
+fixtures, and need no training data, which does not exist yet. A model can
+replace step 5 later without touching anything else.
+
+**Why a review queue.** Fully automatic detection shows false positives, which
+erode trust in the headline number. Confirming everything is a chore. Splitting
+by confidence gives a trustworthy home screen and a short review list.
+
+**User decisions are stored separately from detection results** so that
+re-running the detector never undoes a confirm, dismiss, rename or cancel.
+
+### 8.4 Cancelled-subscription watch
+
+When the user marks a series cancelled, the detector keeps matching new
+transactions against it. A match raises an alert. This costs almost nothing on
+top of detection and answers a question no bank does.
+
+### 8.5 Net worth
+
+One balance snapshot per account per day, in the account's own currency. Net
+worth for a date is the sum of that day's snapshots converted to CAD.
+
+**Why snapshots instead of recomputing from transactions.** Brokerage values
+move with the market, not with transactions, and providers do not always give
+complete history. A stored daily balance is exact for the day it was taken.
+
+**Limit.** History begins on the day an account is connected. Back-filling
+earlier balances from transaction history is possible for bank accounts and is
+left for Phase 2.
+
+### 8.6 Money and currency
+
+- Amounts are stored as **integers in minor units** (cents) with a currency
+  code. Floating-point numbers cannot represent 0.10 exactly and produce
+  rounding errors in sums.
+- Amounts are stored in their **original currency** and converted only for
+  display. Converting on write would bake in one day's rate permanently.
+- Rates come from the **Bank of Canada Valet API**: official, free and without
+  an API key. A missing day falls back to the most recent earlier rate.
+
+## 9. Data model
+
+```mermaid
+erDiagram
+  users ||--o{ connections : owns
+  connections ||--o{ accounts : provides
+  accounts ||--o{ transactions : has
+  accounts ||--o{ holdings : has
+  accounts ||--o{ balance_snapshots : has
+  users ||--o{ recurring_series : has
+  recurring_series ||--o{ transactions : groups
+  recurring_series ||--o{ recurring_price_changes : records
+  users ||--o{ alerts : receives
+```
+
+| Table | Key fields |
+|---|---|
+| `users` | managed by Better Auth |
+| `connections` | provider, institution, encrypted token, cursor, status, last synced, last error |
+| `accounts` | connection, name, type, registered type, currency, balance |
+| `transactions` | account, date, amount, currency, raw description, merchant, provider category, provider id, fingerprint, transfer pair, series |
+| `holdings` | account, symbol, name, quantity, value, currency, as-of date |
+| `balance_snapshots` | account, date, balance, currency |
+| `recurring_series` | merchant, kind, interval, amount, currency, confidence, status, next expected, user-set name |
+| `recurring_price_changes` | series, date, old amount, new amount |
+| `alerts` | type, subject, created, read |
+| `fx_rates` | date, from, to, rate |
+
+**Design choices.**
+
+- **`user_id` on every user-owned table**, not only reachable through joins.
+  Every query filters on it directly, which is simpler to verify and allows
+  PostgreSQL row-level security to be switched on later.
+- **Raw description is kept alongside the normalised merchant.** Normalisation
+  rules will improve; keeping the original lets them be re-run.
+- **Registered type is its own column** (TFSA, RRSP, FHSA, none) so Phase 2
+  contribution tracking needs no migration of existing rows.
+- **Soft state, hard data.** Detection results can be rebuilt from
+  transactions at any time. Transactions and snapshots are never rebuilt.
+- **Indexes** on `(account_id, date)`, `(account_id, fingerprint)` and
+  `(account_id, provider_id)` for the transactions table, which is the only
+  one expected to grow large.
+
+## 10. API
+
+REST under `/api/v1`. The full route list is in the Phase 1 spec.
+
+**API-first rule.** Web pages call the API; they do not query the database.
+
+*Why.* The phone app in Phase 3 needs an API. If pages read the database
+directly, that API would be written later, in a hurry, as a second code path
+with its own bugs. Building it first means the phone app is a new client for a
+finished, already-exercised backend.
+
+*Cost.* One extra network hop on page load and a little more code. Accepted.
+
+**Conventions.**
+
+- Versioned from the start (`/v1`) so the phone app, which users update
+  slowly, can keep working when the API changes.
+- Every request body and response is a Zod schema in `packages/core`.
+- Errors share one shape: `{ error: { code, message } }`.
+- Lists are paginated by cursor, not page number, so results stay stable as
+  new transactions arrive.
+- Webhook routes verify the provider's signature and carry no session.
+
+## 11. Sign-in and authorisation
+
+- Email and password through Better Auth. Passwords are hashed by the library.
+- Web sessions use HTTP-only cookies. The phone app will use bearer tokens.
+- **Authorisation is by ownership.** Every query function in `packages/db`
+  takes a `userId` as a required first argument. There is no way to call one
+  without it, so a route cannot forget the filter.
+- Public sign-up is off in Phase 1; accounts are created by invitation.
+
+## 12. Security and privacy
+
+Warren holds read access to people's finances. The design assumes the database
+could leak and limits what a leak would expose.
+
+| Measure | Reason |
+|---|---|
+| Read-only provider access | Warren cannot move money or place trades, so neither can an attacker who gets in |
+| Hosted provider logins | Bank passwords never reach Warren's servers |
+| Provider tokens encrypted at rest with AES-256-GCM, key in an environment variable | A stolen database alone does not yield usable tokens |
+| Secrets only in `.env`, which is git-ignored | Keys never enter version control |
+| Imported files parsed then discarded | No store of raw statements to lose |
+| Statement files git-ignored | Real financial data cannot be committed by accident |
+| Webhook signature checks | Stops forged "new data" calls |
+| `userId` required by every query | Prevents one user reading another's data |
+| No financial data in logs | Logs are the most commonly leaked artefact |
+
+**Before any user other than the founder** (Phase 3): Plaid production
+approval, a privacy policy, a review against PIPEDA, Canadian data residency
+for hosting, a decision on incorporating, and row-level security in
+PostgreSQL as a second barrier.
+
+## 13. Web client
+
+| Screen | Purpose |
+|---|---|
+| Home | Committed cost per month and year, subscriptions, bills, review queue, alerts, net worth summary |
+| Accounts | Balances, connection health, add connection, manual account, import |
+| Transactions | Search across accounts; transfer and recurring markers |
+| Investments | Holdings per brokerage account |
+| Net worth | History and breakdown |
+
+The home screen is the product's argument, so it is designed first and
+proposed as a mockup before being built. Visual design is not fixed by this
+document.
+
+## 14. Mobile path
+
+**Choice: Expo (React Native), in Phase 3.**
+
+**Why.**
+- Shares TypeScript, `packages/core`, the API client and TanStack Query with
+  the web app.
+- Development works on Windows; iPhone builds run in Expo's cloud build
+  service, so no Mac is required.
+- The same code ships to Android.
+- Plaid publishes a React Native SDK for its connection flow. SnapTrade's flow
+  is a hosted page that opens in an in-app browser.
+
+**Turned down.**
+- *Native Swift.* Best possible feel and full access to widgets and Apple
+  Watch, but needs a Mac, duplicates every type and rule in a second
+  language, and gives no Android app. Small native pieces can be added to an
+  Expo app later if widgets are wanted.
+- *Wrapping the website (Capacitor, or a web view).* Fastest to ship, but
+  feels like a website and risks App Store rejection as a thin wrapper.
+- *Progressive web app only.* No App Store presence and weak notifications on
+  iPhone.
+
+**What Phase 1 does to prepare.** API-first server, token-capable sign-in,
+`core` kept free of server-only code, and a reserved `apps/mobile` folder.
+
+## 15. Testing
+
+| Layer | Approach | Why |
+|---|---|---|
+| Recurring and transfer detectors | Unit tests over fixture transactions | Pure functions; the product's value; many edge cases |
+| Importers | Sample CIBC CSV and OFX files, including malformed ones | File formats are where surprises live |
+| Sync engine | Against a fake provider | Tests cursors, retries and de-duplication without a network |
+| Query functions | Against a real PostgreSQL in Docker | Mocks of a database hide real query errors |
+| API routes | Authorisation tests on every route | Cross-user leaks are the worst possible bug |
+| Provider adapters | Against Plaid and SnapTrade sandboxes, run separately | Need credentials and a network |
+| Critical journeys | Playwright: sign in, connect in sandbox, see a subscription | Confirms the pieces work together |
+
+No test needs a real bank account. Fixtures are synthetic; real statements are
+never committed.
+
+## 16. Development and deployment
+
+### 16.1 Local development
+
+- PostgreSQL runs in Docker Compose. Everything else runs directly with Node.
+- A tunnelling tool gives the machine a temporary public address so Plaid and
+  SnapTrade can deliver webhooks and redirects.
+- `.env.example` lists every variable; real values go in `.env`.
+- Plaid and SnapTrade sandboxes are used by default. Real institutions are
+  enabled with production-trial keys only when testing with the founder's own
+  accounts.
+
+**Why local first.** Phase 1 has one user. Hosting adds cost, configuration
+and an exposed surface holding real financial data before the product is
+proven.
+
+### 16.2 Deployment, when Phase 1 works
+
+Not decided now; the constraints are:
+
+- A **long-running process** is needed for the job worker, which rules out
+  purely serverless hosting for that part.
+- **Canadian data residency** is preferable for a Canadian finance product.
+- Managed PostgreSQL with automated backups.
+
+Likely shape: a container host with a Canadian region for the app and worker,
+plus managed PostgreSQL in the same region. Because the app is a standard
+Node.js container and the queue lives in PostgreSQL, no code depends on a
+particular host.
+
+### 16.3 Continuous integration
+
+GitHub Actions on every push: type check, lint, unit tests, database tests
+against a PostgreSQL service container. Sandbox integration tests run on
+demand because they need provider keys.
+
+## 17. Costs
+
+| Item | Phase 1 | Later |
+|---|---|---|
+| Plaid | Free trial plan, 10 connections | Per-connection monthly fee; exact Canadian price shown during the production application |
+| SnapTrade | Developer tier; pricing unconfirmed | Per-connected-user pricing; to be confirmed |
+| Exchange rates | Free | Free |
+| Hosting | None (local) | App host plus managed PostgreSQL |
+| Apple Developer Program | None | US$99 a year, at mobile launch |
+| Expo builds | None | Free tier, then paid if build volume grows |
+
+**Consequence for the business model.** Each connected institution carries a
+recurring provider fee, so a permanently free tier with live bank sync loses
+money per user. A free tier, if offered, would be import-only. Pricing is a
+Phase 3 decision, but the cost structure is fixed by this design.
+
+## 18. Risks
+
+| Risk | Likelihood | Effect | Response |
+|---|---|---|---|
+| Plaid's CIBC connection is unreliable | Medium | Core data missing | Import fallback; provider interface allows adding Flinks later |
+| Plaid production approval is refused or slow | Medium | Cannot pass 10 connections | Apply early in Phase 3; import-only mode keeps the product usable |
+| SnapTrade pricing is unworkable | Low to medium | Brokerage sync too costly | Direct Questrade adapter as an alternative; Plaid Investments as a third |
+| Recurring detection gives false positives | High at first | Users distrust the home screen | Review queue; fixture tests grown from every miss |
+| Merchant names vary too much to group | Medium | Missed subscriptions | Keep raw descriptions; improve rules and re-run |
+| A provider changes its API | Certain over time | One adapter breaks | Isolation in `packages/providers`; sandbox tests |
+| Canadian open banking arrives and changes the market | Medium, timing unknown | Aggregator model shifts | Provider interface absorbs a new official source as one more adapter |
+| Leak of financial data | Low | Severe | Section 12; read-only access limits the damage |
+| Solo developer scope creep | High | Phase 1 never finishes | Fixed scope and a written definition of done |
+
+## 19. Decision log
+
+| # | Decision | Main reason |
+|---|---|---|
+| 1 | Build for Canadian self-directed investors first | A niche US-centred products serve poorly |
+| 2 | Subscription-first home screen | The original problem; the visible difference |
+| 3 | TypeScript across server, web, shared code and mobile | One set of types; one developer |
+| 4 | pnpm monorepo with `core`, `providers`, `db`, `web`, `mobile` | Enforced boundaries; shared code for mobile |
+| 5 | Next.js for pages and API in one deployable | Least operational work |
+| 6 | Pages use the API, never the database | Mobile app needs the same API |
+| 7 | REST with shared Zod schemas, versioned | Usable by any client; types stay in step |
+| 8 | PostgreSQL | Relational money data; real transactions |
+| 9 | Drizzle | Types from schema; SQL-like aggregates |
+| 10 | Better Auth, self-hosted | User list stays in our database; web and phone |
+| 11 | pg-boss for jobs | No extra service; queue lives in PostgreSQL |
+| 12 | Plaid for banks, SnapTrade for brokerages | Each is strongest where the other is weakest in Canada |
+| 13 | One provider interface for every source | Institutions become add-ons |
+| 14 | Statement import as a first-class provider | Sync never dead-ends |
+| 15 | Own recurring detector, rule-based | Works on all data; explainable; no per-connection fee |
+| 16 | Transfers detected before recurring charges | Card payments would otherwise look like subscriptions |
+| 17 | Confidence-split review queue | Trustworthy home screen without a confirm-everything chore |
+| 18 | Integer minor units, original currency, convert on display | No rounding errors; no baked-in rates |
+| 19 | Daily balance snapshots for net worth | Exact for market-valued accounts |
+| 20 | `user_id` on every row from day one | No single-to-multi-user rewrite |
+| 21 | Encrypted provider tokens; read-only access | Limits what a leak exposes |
+| 22 | Daily sync plus webhooks and manual refresh | Matches how banks post data |
+| 23 | Expo for mobile, in Phase 3 | Shared code; no Mac needed; Android included |
+| 24 | Local development first, deploy after Phase 1 | No hosting risk or cost before the product is proven |
+| 25 | Product name Warren, repo BunnyBank | "Bank" is restricted in Canadian business names |
+
+## Sources checked on 2026-12-09
+
+- Plaid CIBC coverage: https://plaid.com/institutions/cibc/
+- Plaid billing and trial plan: https://plaid.com/docs/account/billing/
+- Plaid pricing, US and Canada: https://plaid.com/pricing
+- Plaid Transactions API: https://plaid.com/docs/api/products/transactions/
+- SnapTrade Questrade integration: https://snaptrade.com/brokerage-integrations/questrade-api
+
+Library choices (Better Auth, Drizzle, pg-boss, Expo) reflect their documented
+capabilities as understood at the time of writing; versions are pinned and
+re-checked against current documentation when the implementation plan is
+written.

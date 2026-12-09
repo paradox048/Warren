@@ -1,0 +1,26 @@
+node_modules/
+.next/
+dist/
+build/
+coverage/
+.turbo/
+.expo/
+
+# Secrets: never commit
+.env
+.env.*
+!.env.example
+
+# Local data
+*.db
+*.sqlite
+pgdata/
+
+# Imported statements may contain real financial data
+imports/
+*.ofx
+*.qfx
+
+.DS_Store
+Thumbs.db
+*.log
