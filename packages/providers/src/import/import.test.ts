@@ -1,0 +1,171 @@
+import { describe, expect, test } from "vitest";
+import { parseCents, parseCibcCsv, parseOfx, parseStatement, StatementError } from "./index";
+
+const bytes = (text: string) => new TextEncoder().encode(text);
+
+describe("parseCents", () => {
+  test.each([
+    ["12.34", 1234],
+    ["1,234.56", 123456],
+    ["-12.5", -1250],
+    ["$40", 4000],
+    ["(3.00)", -300],
+    ["+7.01", 701],
+    [".5", 50],
+    ["0.07", 7],
+    ["19.99", 1999],
+  ])("%s", (text, cents) => {
+    expect(parseCents(text)).toBe(cents);
+  });
+  test.each(["", "abc", "1.234", "1.2.3", "-", "."])("rejects %j", (text) => {
+    expect(parseCents(text)).toBeNull();
+  });
+});
+
+describe("CIBC CSV", () => {
+  test("chequing layout: money out is negative, money in positive", () => {
+    const result = parseCibcCsv(
+      [
+        "2026-11-27,PAYROLL DEPOSIT NORTHWIND,,2400.00",
+        "2026-11-28,INTERNET BILL PAY ROGERS,85.00,",
+        "",
+      ].join("\r\n"),
+    );
+    expect(result.rows).toEqual([
+      { date: "2026-11-27", description: "PAYROLL DEPOSIT NORTHWIND", amount: 240000 },
+      { date: "2026-11-28", description: "INTERNET BILL PAY ROGERS", amount: -8500 },
+    ]);
+    expect(result).toMatchObject({ format: "cibc-csv", currency: null, balance: null });
+  });
+
+  test("credit card layout: the trailing card number is ignored", () => {
+    const result = parseCibcCsv(
+      [
+        '2026-11-10,"NETFLIX.COM 866-579-7172, ON",18.99,,4500********0000',
+        "2026-11-20,PAYMENT THANK YOU,,400.00,4500********0000",
+      ].join("\n"),
+    );
+    expect(result.rows).toEqual([
+      { date: "2026-11-10", description: "NETFLIX.COM 866-579-7172, ON", amount: -1899 },
+      { date: "2026-11-20", description: "PAYMENT THANK YOU", amount: 40000 },
+    ]);
+    expect(JSON.stringify(result)).not.toContain("4500");
+  });
+
+  test("a byte-order mark and a header row are tolerated", () => {
+    const result = parseCibcCsv("\uFEFFDate,Description,Debit,Credit\n2026-11-01,COFFEE,4.25,\n");
+    expect(result.rows).toEqual([{ date: "2026-11-01", description: "COFFEE", amount: -425 }]);
+  });
+
+  test("a bad row reports its line number", () => {
+    const attempt = () => parseCibcCsv("2026-11-01,COFFEE,4.25,\n2026-13-45,COFFEE,4.25,\n");
+    expect(attempt).toThrow(StatementError);
+    expect(attempt).toThrow(/^Line 2: /);
+  });
+
+  test("both or neither amount column filled is an error", () => {
+    expect(() => parseCibcCsv("2026-11-01,X,1.00,2.00")).toThrow(/Line 1: .*exactly one/);
+    expect(() => parseCibcCsv("2026-11-01,X,,")).toThrow(/Line 1: .*exactly one/);
+    expect(() => parseCibcCsv("2026-11-01,X,abc,")).toThrow(/Line 1: An amount/);
+    expect(() => parseCibcCsv("2026-11-01,X")).toThrow(/Line 1: /);
+  });
+
+  test("an empty file is an error", () => {
+    expect(() => parseCibcCsv("\n\n")).toThrow("no transactions");
+  });
+});
+
+const SGML = `OFXHEADER:100
+DATA:OFXSGML
+VERSION:102
+
+<OFX>
+<BANKMSGSRSV1><STMTTRNRS><STMTRS>
+<CURDEF>CAD
+<BANKTRANLIST>
+<STMTTRN>
+<TRNTYPE>DEBIT
+<DTPOSTED>20261128120000[-5:EST]
+<TRNAMT>-85.00
+<FITID>0001
+<NAME>ROGERS
+<MEMO>INTERNET BILL PAY
+</STMTTRN>
+<STMTTRN>
+<TRNTYPE>CREDIT
+<DTPOSTED>20261127
+<TRNAMT>2400.00
+<FITID>0002
+<NAME>PAYROLL DEPOSIT &amp; BONUS
+</STMTTRN>
+</BANKTRANLIST>
+<LEDGERBAL>
+<BALAMT>2526.47
+<DTASOF>20261209
+</LEDGERBAL>
+</STMTRS></STMTTRNRS></BANKMSGSRSV1>
+</OFX>`;
+
+const XML = `<?xml version="1.0" encoding="UTF-8"?>
+<?OFX OFXHEADER="200" VERSION="211"?>
+<OFX><CREDITCARDMSGSRSV1><CCSTMTTRNRS><CCSTMTRS>
+<CURDEF>CAD</CURDEF>
+<BANKTRANLIST>
+<STMTTRN><TRNTYPE>DEBIT</TRNTYPE><DTPOSTED>20261110</DTPOSTED><TRNAMT>-18.99</TRNAMT><FITID>a1</FITID><NAME>NETFLIX.COM</NAME></STMTTRN>
+<STMTTRN><TRNTYPE>CREDIT</TRNTYPE><DTPOSTED>20261120</DTPOSTED><TRNAMT>400.00</TRNAMT><FITID>a2</FITID><MEMO>PAYMENT THANK YOU</MEMO></STMTTRN>
+</BANKTRANLIST>
+<LEDGERBAL><BALAMT>-400.00</BALAMT><DTASOF>20261209120000</DTASOF></LEDGERBAL>
+</CCSTMTRS></CCSTMTTRNRS></CREDITCARDMSGSRSV1></OFX>`;
+
+describe("OFX and QFX", () => {
+  test("SGML-style bank statement", () => {
+    expect(parseOfx(SGML)).toEqual({
+      format: "ofx",
+      currency: "CAD",
+      balance: { amount: 252647, asOf: "2026-12-09" },
+      rows: [
+        { date: "2026-11-28", amount: -8500, description: "ROGERS INTERNET BILL PAY" },
+        { date: "2026-11-27", amount: 240000, description: "PAYROLL DEPOSIT & BONUS" },
+      ],
+    });
+  });
+
+  test("XML-style card statement: a balance owing is negative", () => {
+    expect(parseOfx(XML)).toEqual({
+      format: "ofx",
+      currency: "CAD",
+      balance: { amount: -40000, asOf: "2026-12-09" },
+      rows: [
+        { date: "2026-11-10", amount: -1899, description: "NETFLIX.COM" },
+        { date: "2026-11-20", amount: 40000, description: "PAYMENT THANK YOU" },
+      ],
+    });
+  });
+
+  test("a statement without a balance still parses", () => {
+    expect(parseOfx(XML.replace(/<LEDGERBAL>.*<\/LEDGERBAL>/, "")).balance).toBeNull();
+  });
+
+  test("malformed files are rejected with a reason", () => {
+    expect(() => parseOfx("hello")).toThrow("not an OFX");
+    expect(() => parseOfx("<OFX><BANKTRANLIST></BANKTRANLIST></OFX>")).toThrow("no transactions");
+    expect(() => parseOfx(XML.replace("<DTPOSTED>20261110</DTPOSTED>", ""))).toThrow(
+      /Line \d+: .*date/,
+    );
+    expect(() => parseOfx(XML.replace("-18.99", "lots"))).toThrow(/amount/);
+  });
+});
+
+describe("parseStatement", () => {
+  test("detects the format from the contents", () => {
+    expect(parseStatement(bytes(SGML)).format).toBe("ofx");
+    expect(parseStatement(bytes(XML)).format).toBe("ofx");
+    expect(parseStatement(bytes("2026-11-01,COFFEE,4.25,\n")).format).toBe("cibc-csv");
+  });
+
+  test("rejects empty, binary and oversized files", () => {
+    expect(() => parseStatement(new Uint8Array())).toThrow("empty");
+    expect(() => parseStatement(new Uint8Array([80, 75, 3, 4, 0, 0]))).toThrow("not a text");
+    expect(() => parseStatement(new Uint8Array(5 * 1024 * 1024 + 1))).toThrow("larger than 5 MB");
+  });
+});

@@ -15,7 +15,8 @@
     "format:check": "prettier --check .",
     "db:up": "docker compose up -d postgres",
     "db:down": "docker compose down",
-    "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm build"
+    "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm build",
+    "worker": "pnpm --filter @warren/web worker"
   },
   "devDependencies": {
     "@eslint/js": "^10",

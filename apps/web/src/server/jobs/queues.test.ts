@@ -1,0 +1,102 @@
+import { createConnection, listRates, saveRates } from "@warren/db";
+import { createTestUser, TEST_DATABASE_URL, withRollback } from "@warren/db/testing";
+import { PgBoss } from "pg-boss";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { todayIn } from "../today";
+import {
+  connectionsDue,
+  enqueueSync,
+  handleSync,
+  refreshRates,
+  setUpQueues,
+  SYNC_CONNECTION,
+} from "./queues";
+
+describe("connectionsDue", () => {
+  const now = new Date("2026-12-09T15:00:00Z");
+  test("never synced, or not within a day", () => {
+    const list = [
+      { id: "never", lastSyncedAt: null },
+      { id: "old", lastSyncedAt: new Date("2026-12-08T14:59:00Z") },
+      { id: "exactly", lastSyncedAt: new Date("2026-12-08T15:00:00Z") },
+      { id: "recent", lastSyncedAt: new Date("2026-12-09T03:00:00Z") },
+    ];
+    expect(connectionsDue(list, now).map((c) => c.id)).toEqual(["never", "old", "exactly"]);
+  });
+});
+
+describe("todayIn", () => {
+  test("is the Toronto calendar day, not the UTC one", () => {
+    expect(todayIn(new Date("2026-12-10T03:30:00Z"))).toBe("2026-12-09");
+    expect(todayIn(new Date("2026-12-10T06:00:00Z"))).toBe("2026-12-10");
+    expect(todayIn(new Date("2026-07-01T03:30:00Z"))).toBe("2026-06-30");
+  });
+});
+
+describe("with a real queue", () => {
+  const boss = new PgBoss({ connectionString: TEST_DATABASE_URL, schema: "pgboss_test", max: 2 });
+  beforeAll(async () => {
+    await boss.start();
+    await setUpQueues(boss);
+    await boss.deleteAllJobs(SYNC_CONNECTION);
+  }, 30_000);
+  afterAll(async () => {
+    await boss.stop({ graceful: false, timeout: 2_000 });
+  });
+
+  test("a second request for the same connection is not queued; another connection is", async () => {
+    const a = { userId: "u1", connectionId: `conn-a-${Date.now()}` };
+    const b = { userId: "u1", connectionId: `conn-b-${Date.now()}` };
+    expect(await enqueueSync(boss, a)).toBe(true);
+    expect(await enqueueSync(boss, a)).toBe(false);
+    expect(await enqueueSync(boss, b)).toBe(true);
+  });
+});
+
+describe("handleSync and refreshRates", () => {
+  test("a connection whose adapter is not built yet is skipped, not failed", () =>
+    withRollback(async (tx) => {
+      const userId = await createTestUser(tx);
+      const connection = await createConnection(tx, userId, {
+        provider: "plaid",
+        institution: "Fake Bank",
+      });
+      const key = Buffer.alloc(32, 1);
+      expect(
+        await handleSync(tx, { userId, connectionId: connection.id }, key, "2026-12-09"),
+      ).toEqual({ status: "no_adapter" });
+      expect(
+        await handleSync(
+          tx,
+          { userId, connectionId: "00000000-0000-0000-0000-000000000000" },
+          key,
+          "2026-12-09",
+        ),
+      ).toEqual({ status: "not_found" });
+    }));
+
+  test("rates are fetched from the day after the newest stored one", () =>
+    withRollback(async (tx) => {
+      const asked: string[] = [];
+      const fetcher = ((url: string) => {
+        asked.push(url.split("start_date=")[1] ?? "");
+        const day =
+          asked.length === 1
+            ? { d: "2026-12-07", FXUSDCAD: { v: "1.39" } }
+            : { d: "2026-12-08", FXUSDCAD: { v: "1.40" } };
+        return Promise.resolve(new Response(JSON.stringify({ observations: [day] })));
+      }) as unknown as typeof fetch;
+
+      expect(await refreshRates(tx, "2026-12-09", fetcher)).toBe(1);
+      expect(await refreshRates(tx, "2026-12-09", fetcher)).toBe(1);
+      expect(asked).toEqual(["2025-11-04", "2026-12-08"]);
+      expect((await listRates(tx)).map((r) => [r.date, r.rate])).toEqual([
+        ["2026-12-07", 1.39],
+        ["2026-12-08", 1.4],
+      ]);
+      // Nothing newer than today to ask for.
+      await saveRates(tx, [{ date: "2026-12-09", from: "USD", to: "CAD", rate: 1.41 }]);
+      expect(await refreshRates(tx, "2026-12-09", fetcher)).toBe(0);
+      expect(asked).toHaveLength(2);
+    }));
+});

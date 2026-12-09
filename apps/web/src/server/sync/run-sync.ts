@@ -1,0 +1,253 @@
+import { normaliseMerchant, type IsoDate } from "@warren/core";
+import {
+  deleteByProviderIds,
+  FAILURES_BEFORE_ALERT,
+  getConnectionForSync,
+  insertAlerts,
+  insertNewTransactions,
+  recordSyncFailure,
+  recordSyncSuccess,
+  replaceHoldings,
+  resolveAlerts,
+  upsertProviderAccount,
+  type Executor,
+  type IncomingTransaction,
+} from "@warren/db";
+import {
+  ProviderError,
+  type ActivityPage,
+  type ConnectionRef,
+  type Provider,
+  type RawAccount,
+  type RawHolding,
+} from "@warren/providers";
+import { analyse, type AnalysisResult } from "./analyse";
+
+/** A provider that keeps saying "there is more" is cut off here rather than looping. */
+const MAX_PAGES = 200;
+
+export interface SyncDeps {
+  readonly provider: Provider;
+  /** Turns the stored token back into the provider's token. */
+  readonly decrypt: (encrypted: string) => string;
+  readonly today: IsoDate;
+}
+
+export type SyncOutcome =
+  | {
+      readonly status: "ok";
+      readonly added: number;
+      readonly updated: number;
+      readonly skipped: number;
+      readonly removed: number;
+      readonly analysis: AnalysisResult;
+    }
+  | {
+      readonly status: "failed";
+      readonly kind: "auth" | "temporary";
+      readonly code: string;
+      readonly reason: string;
+      readonly consecutiveFailures: number;
+    }
+  | { readonly status: "not_found" | "disconnected" };
+
+const failingKey = (connectionId: string) => `connection_failing:${connectionId}:`;
+const reconnectKey = (connectionId: string) => `needs_reconnect:${connectionId}:`;
+
+/**
+ * Syncs one connection (engineering design 7.2):
+ *
+ *   fetch everything → write it in one database transaction → analyse.
+ *
+ * Nothing is written until every fetch has succeeded, and the write is one transaction,
+ * so a failed sync leaves the previous data exactly as it was. The outcome of every run
+ * is recorded on the connection.
+ */
+export async function runSync(
+  db: Executor,
+  deps: SyncDeps,
+  userId: string,
+  connectionId: string,
+): Promise<SyncOutcome> {
+  const connection = await getConnectionForSync(db, userId, connectionId);
+  if (!connection) return { status: "not_found" };
+  if (connection.status === "disconnected") return { status: "disconnected" };
+
+  let fetched: Fetched;
+  try {
+    const ref: ConnectionRef = {
+      connectionId,
+      providerItemId: connection.providerItemId,
+      accessToken:
+        connection.accessTokenEnc === null ? null : deps.decrypt(connection.accessTokenEnc),
+    };
+    fetched = await fetchAll(deps.provider, ref, connection.cursor);
+  } catch (error) {
+    return recordFailure(db, deps, userId, connectionId, error);
+  }
+
+  const counts = await db.transaction(async (tx) => {
+    const accountIdByProviderId = new Map<string, string>();
+    for (const raw of fetched.accounts) {
+      const account = await upsertProviderAccount(tx, userId, connectionId, {
+        providerAccountId: raw.providerAccountId,
+        name: raw.name,
+        type: raw.type,
+        registeredType: raw.registeredType ?? "none",
+        currency: raw.currency,
+        balance: raw.balance,
+        balanceAsOf: raw.balanceAsOf,
+      });
+      accountIdByProviderId.set(raw.providerAccountId, account.id);
+    }
+
+    const incoming = new Map<string, IncomingTransaction[]>();
+    for (const raw of fetched.added) {
+      const accountId = accountIdByProviderId.get(raw.providerAccountId);
+      // Activity for an account the provider did not list is ignored rather than guessed at.
+      if (accountId === undefined) continue;
+      const list = incoming.get(accountId) ?? [];
+      list.push({
+        date: raw.date,
+        amount: raw.amount,
+        currency: raw.currency,
+        description: raw.description,
+        merchant: normaliseMerchant(raw.description),
+        category: raw.category ?? null,
+        source: deps.provider.id,
+        providerId: raw.providerId,
+      });
+      incoming.set(accountId, list);
+    }
+
+    let added = 0;
+    let updated = 0;
+    let skipped = 0;
+    for (const [accountId, rows] of incoming) {
+      const result = await insertNewTransactions(tx, userId, accountId, rows);
+      added += result.inserted.length;
+      updated += result.updated;
+      skipped += result.skipped;
+    }
+
+    const removals = new Map<string, string[]>();
+    for (const gone of fetched.removed) {
+      const accountId = accountIdByProviderId.get(gone.providerAccountId);
+      if (accountId === undefined) continue;
+      removals.set(accountId, [...(removals.get(accountId) ?? []), gone.providerId]);
+    }
+    let removed = 0;
+    for (const [accountId, ids] of removals) {
+      removed += await deleteByProviderIds(tx, userId, accountId, ids);
+    }
+
+    if (fetched.holdings !== null) {
+      const byAccount = new Map<string, RawHolding[]>();
+      for (const accountId of accountIdByProviderId.values()) byAccount.set(accountId, []);
+      for (const holding of fetched.holdings) {
+        const accountId = accountIdByProviderId.get(holding.providerAccountId);
+        if (accountId !== undefined) byAccount.get(accountId)?.push(holding);
+      }
+      for (const [accountId, items] of byAccount) {
+        await replaceHoldings(
+          tx,
+          userId,
+          accountId,
+          items.map((h) => ({
+            symbol: h.symbol,
+            name: h.name,
+            quantity: h.quantity,
+            value: h.value,
+            currency: h.currency,
+            asOf: h.asOf,
+          })),
+        );
+      }
+    }
+
+    await recordSyncSuccess(tx, userId, connectionId, fetched.cursor);
+    await resolveAlerts(tx, userId, failingKey(connectionId));
+    await resolveAlerts(tx, userId, reconnectKey(connectionId));
+    return { added, updated, skipped, removed };
+  });
+
+  const analysis = await analyse(db, userId, deps.today);
+  return { status: "ok", ...counts, analysis };
+}
+
+interface Fetched {
+  readonly accounts: RawAccount[];
+  readonly added: ActivityPage["added"];
+  readonly removed: ActivityPage["removed"];
+  readonly holdings: RawHolding[] | null;
+  readonly cursor: string | null;
+}
+
+async function fetchAll(
+  provider: Provider,
+  ref: ConnectionRef,
+  from: string | null,
+): Promise<Fetched> {
+  const accounts = await provider.fetchAccounts(ref);
+  const added: ActivityPage["added"][number][] = [];
+  const removed: ActivityPage["removed"][number][] = [];
+  let cursor = from;
+  for (let pages = 0; ; pages++) {
+    if (pages >= MAX_PAGES) {
+      throw new ProviderError(
+        "temporary",
+        "TOO_MANY_PAGES",
+        "The institution sent more activity than expected. Warren will try again.",
+      );
+    }
+    const page = await provider.fetchActivity(ref, cursor);
+    added.push(...page.added);
+    removed.push(...page.removed);
+    cursor = page.cursor;
+    if (!page.hasMore) break;
+  }
+  const holdings = provider.fetchHoldings ? await provider.fetchHoldings(ref) : null;
+  return { accounts, added, removed, holdings, cursor };
+}
+
+async function recordFailure(
+  db: Executor,
+  deps: SyncDeps,
+  userId: string,
+  connectionId: string,
+  error: unknown,
+): Promise<SyncOutcome> {
+  // Anything that is not a ProviderError is unexpected. Its message may hold details
+  // that should not be shown or stored, so only a fixed sentence is recorded.
+  const failure =
+    error instanceof ProviderError
+      ? { kind: error.kind, code: error.code, reason: error.reason }
+      : {
+          kind: "temporary" as const,
+          code: "UNEXPECTED",
+          reason: "Something went wrong while fetching your data. Warren will try again.",
+        };
+  const consecutiveFailures = await recordSyncFailure(db, userId, connectionId, failure);
+
+  if (failure.kind === "auth") {
+    await insertAlerts(db, userId, [
+      {
+        type: "needs_reconnect",
+        connectionId,
+        dedupeKey: `${reconnectKey(connectionId)}${deps.today}`,
+        message: "A connection needs you to sign in again. Until then you can import a statement.",
+      },
+    ]);
+  } else if (consecutiveFailures === FAILURES_BEFORE_ALERT) {
+    await insertAlerts(db, userId, [
+      {
+        type: "connection_failing",
+        connectionId,
+        dedupeKey: `${failingKey(connectionId)}${deps.today}`,
+        message:
+          "A connection has failed three times in a row. You can import a statement to stay up to date.",
+      },
+    ]);
+  }
+  return { status: "failed", ...failure, consecutiveFailures };
+}

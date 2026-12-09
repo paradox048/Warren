@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "next typegen && tsc --noEmit",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests",
+    "worker": "tsx --env-file-if-exists=../../.env src/server/jobs/worker.ts"
   },
   "dependencies": {
     "@warren/core": "workspace:*",
@@ -16,8 +17,10 @@
     "@warren/providers": "workspace:*",
     "better-auth": "1.7.30",
     "next": "16.5.1",
+    "pg-boss": "12.41.0",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "tsx": "^4.23.15"
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",

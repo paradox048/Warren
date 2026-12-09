@@ -1,0 +1,114 @@
+import { addDays, sourceSchema, type IsoDate } from "@warren/core";
+import {
+  decryptToken,
+  getConnectionForSync,
+  listRates,
+  listSyncableConnections,
+  saveRates,
+  type Db,
+  type Executor,
+} from "@warren/db";
+import { PgBoss } from "pg-boss";
+import { fetchUsdCadRates } from "../fx/bank-of-canada";
+import { providerFor } from "../providers";
+import { runSync, type SyncOutcome } from "../sync/run-sync";
+
+export const SYNC_CONNECTION = "sync-connection";
+export const SYNC_ALL = "sync-all";
+export const FETCH_RATES = "fetch-rates";
+
+/** A connection is due when it has not synced in this long (spec 13.12). */
+export const SYNC_EVERY_HOURS = 24;
+/** On a first run, rates are fetched this far back so a year of history converts. */
+const RATE_HISTORY_DAYS = 400;
+
+export interface SyncJob {
+  readonly userId: string;
+  readonly connectionId: string;
+}
+
+/**
+ * Creates the queues. `sync-connection` is "stately": for one connection there is at
+ * most one job waiting and one running, so a refresh pressed twice, or a webhook that
+ * arrives during the daily run, never syncs the same connection twice at once.
+ */
+export async function setUpQueues(boss: PgBoss): Promise<void> {
+  await boss.createQueue(SYNC_CONNECTION, {
+    policy: "stately",
+    retryLimit: 3,
+    retryDelay: 60,
+    retryBackoff: true,
+    expireInSeconds: 600,
+  });
+  await boss.createQueue(SYNC_ALL, { policy: "short" });
+  await boss.createQueue(FETCH_RATES, { policy: "short", retryLimit: 3, retryDelay: 300 });
+}
+
+/** Asks for one connection to be synced. Returns false when one is already waiting. */
+export async function enqueueSync(boss: PgBoss, job: SyncJob): Promise<boolean> {
+  const id = await boss.send(SYNC_CONNECTION, job, { singletonKey: job.connectionId });
+  return id !== null;
+}
+
+/** The connections that have not synced within the last day, or ever. */
+export function connectionsDue<T extends { lastSyncedAt: Date | null }>(
+  connections: readonly T[],
+  now: Date,
+): T[] {
+  const cutoff = now.getTime() - SYNC_EVERY_HOURS * 3_600_000;
+  return connections.filter((c) => c.lastSyncedAt === null || c.lastSyncedAt.getTime() <= cutoff);
+}
+
+/** Queues every connection that is due. Used by the daily schedule and on worker start. */
+export async function enqueueDue(boss: PgBoss, db: Db, now: Date): Promise<number> {
+  let queued = 0;
+  for (const connection of connectionsDue(await listSyncableConnections(db), now)) {
+    if (await enqueueSync(boss, { userId: connection.userId, connectionId: connection.id }))
+      queued++;
+  }
+  return queued;
+}
+
+/** Runs one sync job. A temporary failure is thrown so the queue retries it with backoff. */
+export async function handleSync(
+  db: Executor,
+  job: SyncJob,
+  tokenKey: Buffer,
+  today: IsoDate,
+): Promise<SyncOutcome | { status: "no_adapter" }> {
+  const connection = await getConnectionForSync(db, job.userId, job.connectionId);
+  if (!connection) return { status: "not_found" };
+  const source = sourceSchema.safeParse(connection.provider);
+  const provider = source.success ? providerFor(source.data) : null;
+  if (!provider) return { status: "no_adapter" };
+  const outcome = await runSync(
+    db,
+    { provider, decrypt: (sealed) => decryptToken(sealed, tokenKey), today },
+    job.userId,
+    job.connectionId,
+  );
+  if (outcome.status === "failed" && outcome.kind === "temporary") {
+    // The code only: the reason is already on the connection, and job errors are logged.
+    throw new Error(`Sync failed: ${outcome.code}`);
+  }
+  return outcome;
+}
+
+/** Fetches rates published since the newest one stored. Returns how many were saved. */
+export async function refreshRates(
+  db: Executor,
+  today: IsoDate,
+  fetcher: typeof fetch = fetch,
+): Promise<number> {
+  const stored = (await listRates(db)).filter((r) => r.from === "USD" && r.to === "CAD");
+  const newest = stored.reduce<IsoDate | null>(
+    (latest, r) => (latest === null || r.date > latest ? r.date : latest),
+    null,
+  );
+  const earliest = addDays(today, -RATE_HISTORY_DAYS);
+  const from = newest !== null && newest > earliest ? addDays(newest, 1) : earliest;
+  if (from > today) return 0;
+  const rates = await fetchUsdCadRates(from, fetcher);
+  await saveRates(db, rates);
+  return rates.length;
+}
