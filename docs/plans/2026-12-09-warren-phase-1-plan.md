@@ -321,15 +321,17 @@ registered route and fails if any lacks a session check.
 
 **Goal:** a usable app on seeded and imported data.
 
-1. **Design first.** Produce a mockup of the home screen and one secondary
-   screen for the founder to approve before building. Covers layout, colour,
-   type and the tone of the left-to-spend figure.
+1. **Design first.** Done on 2026-12-09: the founder approved the "covered"
+   version of Home, the Recurring screen and the iPhone home. Spec section 14
+   records the rules; the tokens are listed under "Changes after adopting the
+   covered home screen" below.
 2. App shell: sign-in page, navigation, TanStack Query provider using
    `apiClient`, loading and error states.
-3. **Home:** left to spend with its horizon and "based on N charges, M to
-   review"; look-ahead list with lowest point; alerts; subscriptions and bills
-   with monthly and yearly totals; review queue with confirm and dismiss; net
-   worth summary.
+3. **Home** (spec section 14): the covered headline in each of its states;
+   the sum behind the spare figure with "based on N charges, M to review";
+   the 30-day chart with the what-if; the kept card with set aside; the
+   usual-pace line; the digest since the last visit; upcoming charges;
+   recurring totals; review queue with yes and no; net worth summary.
 4. **Accounts:** grouped list with health and last-synced time; add manual
    account; import a statement with a result summary (added, skipped);
    spending-account toggle; refresh now.
@@ -339,8 +341,10 @@ registered route and fails if any lacks a session check.
    markers.
 7. **Investments:** holdings per account.
 8. **Net worth:** history chart and breakdown.
-9. Playwright journey: sign in, import a statement, see the left-to-spend
-   figure, confirm a review item and see the figure change.
+9. Playwright journey: sign in, import a statement, see the covered headline
+   and the spare figure, answer a review question and see the sum change, set
+   an amount aside and see spare fall by it, enter a what-if larger than spare
+   and see the shortfall message.
 
 **Done when:** the Playwright journey passes and the founder has clicked
 through every screen on seeded data.
@@ -472,6 +476,41 @@ Additional steps that need the founder:
 | As early as possible | Request Plaid trial access and prove one real CIBC link. It is the largest external risk and should not wait for M10. |
 | Before relying on CIBC import | Export one real CIBC CSV and confirm its column layout matches the parser (do not commit the file). |
 | M6 | Create their own user with `pnpm user:create`. |
-| M7 | Approve or change the interface design. |
+| M7 | Approve or change the interface design. Done 2026-12-09. |
 | M8 | Set the redirect and webhook addresses in the Plaid dashboard. |
 | M9 | Confirm whether SnapTrade offers a test brokerage; if not, link a real one. |
+
+---
+
+## Changes after adopting the covered home screen (2026-12-09)
+
+The founder approved the design and chose the "covered, spare, kept" framing.
+The rules are in spec section 14. Their effect on this plan:
+
+| Milestone | Change |
+|---|---|
+| M3b (new, before M5) | In `packages/core`: `keptByPeriod`; `setAside` and `hypothetical` inputs to `projectCashFlow`; `usualPace`; the headline state as a function of the projection, so every client words it the same way. *Tests:* kept with a card payment inside the period (cancels out); kept negative; a period without full transaction coverage is not reported; set-aside lowers spare and the running balance; shortfall caused only by set-aside is reported as such; what-if before and after payday; what-if on a day with other charges; usual pace with fewer than three periods returns nothing; each headline state. The demo household gains a hand-checked kept figure. |
+| M4b (new, with M3b) | A second migration: `set_asides` and `user_state`. Queries take `userId` first and are added to the isolation tests. |
+| M5 | The demo seed runs the full pipeline so demo mode has kept, pace and digest data. |
+| M6 | Routes from spec 14.10: `GET /kept`, set-asides (list, create, release), `GET /digest` and `POST /digest/seen`; `POST /cash-flow/what-if`; `GET /cash-flow` also returns the terms of the sum, spare and pace. Each with the usual happy-path, validation and wrong-user tests. |
+| M7 | Home is built to spec section 14. The chart follows 14.9. Only screens with working data behind them appear in the navigation. |
+| M10 | Reconciliation adds: the kept figure for the last pay period matches the founder's own statement arithmetic. |
+
+Design tokens approved with the mockup:
+
+| Token | Value |
+|---|---|
+| Ground | `#EEF1F6` |
+| Surface | `#FFFFFF` |
+| Ink | `#1B1D3A` |
+| Muted text | `#565B78` |
+| Rule | `#E4E8F0` |
+| Accent | `#5B3FD1` |
+| Money in | `#17694C` |
+| Attention text | `#8A4B00` |
+| Shortfall text | `#8A1F3D` |
+| Headline and figures | Bricolage Grotesque, weight 600 |
+| Everything else | Hanken Grotesk, 15px body, 13px secondary |
+| Radii | 24px for the chart surface, 14px for other surfaces, 10px for controls |
+
+Order of work from here: M3b and M4b, then M5, M6, M7 as before.

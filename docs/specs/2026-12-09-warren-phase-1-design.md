@@ -1,12 +1,13 @@
 # Warren: Phase 1 design
 
 Date: 2026-12-09
-Status: approved 2026-12-09; clarified 2026-12-10 (section 13 is authoritative where it differs)
+Status: approved 2026-12-09; clarified 2026-12-10 (section 13 is authoritative where it differs);
+home screen reframed 2026-12-09 (section 14 is authoritative for wording and for what Home shows)
 
 Warren is a personal finance tracker for Canadians. It pulls bank, card and
-brokerage accounts into one place and leads with one figure: what the user has
-left to spend before their next payday, after everything they are already
-committed to paying. The repository and the product
+brokerage accounts into one place and leads with one answer: whether the user
+is covered until their next payday, and what is spare after everything they
+are already committed to paying. The repository and the product
 is named Warren. ("Bank" in a Canadian business name is restricted to actual
 banks, so it is not used in the product name.)
 
@@ -15,9 +16,10 @@ banks, so it is not used in the product name.)
 Warren keeps the familiar shape of existing trackers such as Monarch (accounts,
 transactions, net worth) and changes three things:
 
-1. **Left to spend, with no chores.** The first screen answers "am I okay?":
-   money available until the next payday after known bills, subscriptions and
-   regular savings, followed by what is coming up. Subscriptions and bills are
+1. **Covered until payday, with no chores.** The first screen answers "am I
+   okay?": whether known bills, subscriptions and regular savings are covered
+   until the next payday, what is spare after them, and what was kept last pay
+   period (section 14), followed by what is coming up. Subscriptions and bills are
    the explanation one tap away, not the destination. Nothing in the product
    requires the user to categorise or maintain anything.
 2. **Canada-first.** CIBC, Questrade and Wealthsimple are the main case, not an
@@ -33,6 +35,10 @@ The headline was changed from "subscription-first" on 2026-12-09. Surveys of
 Canadians put everyday cost of living, not subscriptions, as the main money
 worry, and a subscription audit is an occasional task whereas "am I okay?" is a
 weekly one. The recurring detector remains the engine behind the new headline.
+
+The headline wording was changed again on 2026-12-09, from "you have X to
+spend" to "everything is covered". The arithmetic is unchanged. Section 14
+records the reason and the features that came with it.
 
 Work is prioritised by asymmetric upside: build what is cheap and capped in cost
 but open-ended in value (recurring detection, the provider interface, the
@@ -60,7 +66,8 @@ Each later phase gets its own spec.
 - Any number of connections per user, across all providers.
 - Recurring detection covering subscriptions, bills, income and regular
   savings.
-- Left-to-spend figure and a 30-day look-ahead of expected charges.
+- The covered statement, the spare figure and a 30-day look-ahead of expected
+  charges, with kept, set aside, what-if and usual pace (section 14).
 - Transfer detection between the user's own accounts.
 - Net worth with daily history.
 - Multi-currency storage with totals shown in CAD.
@@ -267,15 +274,16 @@ rate is used.
 
 | Screen | Shows |
 |---|---|
-| **Home** | Left to spend until the next payday, with the charges it is based on; look-ahead of upcoming charges and the lowest projected balance; alerts; then subscriptions and bills with monthly and yearly totals; review queue; net worth summary |
+| **Home** | Whether the user is covered until the next payday, with the sum behind the spare figure; the 30-day chart with a what-if; what was kept last pay period; a digest of what changed; upcoming charges; then recurring totals, review queue and net worth summary. Section 14 is authoritative |
 | **Accounts** | Every account grouped by type, with balance, currency, last-synced time and connection health; add connection; add manual account; import a statement |
 | **Transactions** | Searchable list across accounts with Plaid's category (read-only), transfer and recurring markers |
 | **Investments** | Holdings per brokerage account: symbol, quantity, value, currency |
 | **Net worth** | History chart and breakdown by account type |
 | **Sign-in** | Email and password |
 
-Visual design is proposed separately with a mockup before the interface is
-built.
+Visual design was proposed as a mockup and approved on 2026-12-09 (the
+"covered" version of Home, the Recurring screen and the iPhone home). Section
+14.9 records the parts of it that are rules.
 
 ## 6. Data model
 
@@ -372,9 +380,10 @@ No test requires a real bank account.
 ## 11. Definition of done
 
 1. The founder connects real CIBC and Questrade accounts.
-2. The home screen shows a left-to-spend figure the founder can reproduce by
-   hand from their own balances and upcoming charges, and correctly identifies
-   their next payday.
+2. The home screen says whether the founder is covered and shows a spare
+   figure they can reproduce by hand from their own balances and upcoming
+   charges, and correctly identifies their next payday. The kept figure for the
+   last pay period matches their own statement arithmetic.
 3. It lists the actual subscriptions and bills with a yearly total the founder
    recognises as correct.
 4. Net worth matches what CIBC and Questrade themselves show.
@@ -610,3 +619,162 @@ snapshot, then alerts (recurring, shortfall, connection).
 
 Net worth must match the institutions exactly for CAD accounts and within 1%
 for USD accounts, the difference being the exchange rate each side used.
+
+## 14. Home screen: covered, spare, kept
+
+Adopted on 2026-12-09 after a design review and a research pass. **Where this
+section and an earlier section disagree about wording or about what Home
+shows, this section is authoritative.** The projection arithmetic of 5.5 and
+13.8 is unchanged.
+
+### 14.1 Why
+
+The first design led with "You have $X to spend before Friday's pay". The
+concern was that a precise, large "to spend" figure reads as permission and
+could encourage spending. Research did not settle it: no verified study
+measures spending under a left-to-spend figure. One unverified working paper
+reports that exact remaining-budget feedback raised spending late in a
+period; one peer-reviewed study reports that budgets lower spending. Because
+the wording costs nothing to change and the same number is still shown, Warren
+takes the cautious framing: the subject of the headline is the commitments,
+not the spending money.
+
+### 14.2 Vocabulary
+
+| Shown to the user | Meaning | Name in code |
+|---|---|---|
+| **Covered** | No shortfall before the horizon | `shortfall === false` |
+| **Spoken for** | Committed occurrences before the horizon (13.8) | `committed` |
+| **Set aside** | Money the user has told Warren not to count as spare (14.5) | `setAside` |
+| **Spare** | Spendable now, minus spoken for, minus set aside | `leftToSpend - setAside` |
+| **Kept** | What a completed pay period ended up with (14.4) | `kept` |
+
+"Left to spend" is no longer used in the interface. It remains the name of the
+value in `packages/core`.
+
+### 14.3 Headline and the sum under it
+
+The headline is a sentence and never contains the spare figure when the user
+is covered.
+
+| State | Headline |
+|---|---|
+| Covered, payday horizon | "Everything is covered until <weekday>'s pay." |
+| Covered, pay due but not posted | "Everything is covered. Your pay is due." |
+| Covered, no known income | "Everything is covered until the end of <month>." |
+| Shortfall | "You are $X short before <weekday>'s pay." (or "before the end of <month>") |
+| No spending account | An invitation to add or import an account |
+
+Under the headline Home always shows the sum, so the figure can be checked:
+each spending account's balance (with "as of <date>" when it is more than a
+day old), minus what is spoken for before the horizon, minus anything set
+aside, equals spare. More than three terms on one side collapse to a total
+that opens to the list. Below the sum: how many regular charges the figure is
+based on and how many are waiting for a yes or no.
+
+### 14.4 Kept
+
+For the income series that sets the horizon, a **pay period** runs from the
+date of one deposit up to, but not including, the date of the next.
+
+- **Kept** for a completed period is the signed sum of every posted
+  transaction on spending accounts dated within the period. Transfers between
+  two spending accounts cancel out. A regular saving leaves the spending
+  accounts and so counts as money out: kept is what remained on top of it.
+- Kept can be zero or negative. A negative period is shown as "You spent $X
+  more than came in", never hidden.
+- A period is shown only when every spending account has transactions
+  covering all of it. Home shows the last completed period and up to six in
+  the bar chart.
+- With no income series there are no pay periods and the card is not shown.
+- It is a pure function in `packages/core` over transactions, accounts and the
+  income series' deposit dates. It is not stored.
+
+### 14.5 Set aside
+
+The user can tell Warren to stop counting an amount as spare, typically the
+amount kept last period.
+
+- Warren moves no money and says so beside the button.
+- A set-aside is an amount, a currency, a created time and an optional
+  released time. Open set-asides are summed and subtracted from spare, and the
+  look-ahead running balance starts at spendable now minus that sum.
+- The shortfall test uses the balance after set-asides. When there would be no
+  shortfall without them, the headline says "You are $X short unless you use
+  money you set aside".
+- Undo releases the set-aside. Nothing else changes.
+
+### 14.6 What if
+
+Under the 30-day chart the user can enter an amount and pick a day. The
+projection is recomputed with that one extra outflow and the chart redraws
+with the new lowest point, or with how much the user would be short and when.
+
+- Nothing is stored. It is the same pure function with one hypothetical
+  occurrence added.
+- The result is stated as arithmetic ("your lowest point is", "you would be
+  short"), never as a recommendation.
+
+### 14.7 Usual pace
+
+Beside spare, Home shows how this pay period compares with the user's own
+recent ones: "By this point you have usually spent $A. This period: $B."
+
+- **Day-to-day spending** is every outflow on a spending account that is not a
+  transfer and not linked to a recurring series.
+- A is the median, over the last completed pay periods (at most six), of
+  day-to-day spending from the period's first day through the same day offset
+  as today. B is the same sum for the current period.
+- Shown only with at least three completed periods.
+- The basis for this feature is an unverified research lead (a field
+  experiment in which a figure shown beside the user's own past spending
+  reduced discretionary spending). It is included because it is cheap and
+  needs no upkeep, and it is the first candidate to remove if it does not earn
+  its place.
+
+### 14.8 Since you last looked
+
+Home replaces the separate alert list with a short digest:
+
+1. each unresolved alert created since the user last opened Home;
+2. one line for the review queue, with the count and a link;
+3. one closing line counting the regular charges that posted as expected since
+   then, ending "Nothing else needs you" when 1 and 2 are empty.
+
+Warren records when each user last opened Home. The digest never asks the user
+to do anything except answer review questions.
+
+### 14.9 The 30-day chart
+
+- A stepped balance line in the accent colour over a faint tint of it, with
+  short ramps where the balance changes, horizontal gridlines and a value axis
+  outside the plot on the right. The scale runs from $0 to just above the
+  highest projected balance, so the line fills the plot and zero stays visible.
+- Expected pay is a dashed vertical line with a label. The largest outflow is
+  labelled.
+- Exactly one marker on the line: the lowest point, with its amount. Charges
+  are not marked on the line.
+- Beneath the plot, on the same time axis, a bar per day with money in above a
+  baseline and money out below it, sized by amount. A what-if purchase is a bar
+  in the accent colour.
+- Colour: green for money in, ink for money out, the accent for the user's own
+  hypothetical. Meaning never rests on colour alone; every bar has a text
+  label for assistive technology and on hover.
+
+### 14.10 Data model and API additions
+
+| Where | Change |
+|---|---|
+| `set_asides` (new table) | user, amount, currency, created, released |
+| `user_state` (new table) | user, time Home was last opened |
+| `GET /cash-flow` | also returns spare, the set-aside total, the terms of the sum and usual pace |
+| `POST /cash-flow/what-if` | amount and date in the body; returns the projection with that one extra outflow. Stores nothing. A body, not a query string, so amounts stay out of request logs |
+| `GET /kept` | the last six completed pay periods |
+| `GET /set-asides`, `POST /set-asides`, `DELETE /set-asides/:id` | list, create, release |
+| `GET /digest`, `POST /digest/seen` | the items of 14.8; record that Home was opened |
+
+### 14.11 What did not change
+
+The review queue, the recurring screen, net worth, accounts, the "no chores"
+rule and every rule in section 13. Budgets, goals and categories remain out of
+Phase 1.

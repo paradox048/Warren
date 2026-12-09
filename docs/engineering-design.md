@@ -38,7 +38,8 @@ system grows.
 
 Warren is a personal finance tracker for Canadians. It connects bank, credit
 card and brokerage accounts, and leads with one question banks answer badly:
-*what do I have left to spend, after everything I am already committed to?*
+*am I covered until payday, and what is spare after everything I am already
+committed to?*
 
 It is intended to become a product for other people, starting with Canadians
 who manage their own investments. The first user is the founder, with CIBC and
@@ -55,8 +56,9 @@ Warren copies the layout people already know from Monarch and Mint: accounts,
 transactions, net worth. Reinventing that costs effort and confuses users. The
 effort goes into three differences:
 
-1. **A "left to spend" home screen with no chores** instead of a budget:
-   one figure, the charges behind it, and nothing to categorise or maintain.
+1. **A "covered until payday" home screen with no chores** instead of a
+   budget: one statement, the sum behind it, what was kept last pay period,
+   and nothing to categorise or maintain.
 2. **Canada-first**: Canadian institutions, CAD, registered accounts.
 3. **Sync that never dead-ends**: a broken connection always has a fallback.
 
@@ -572,6 +574,17 @@ recurring series.
 - **Look-ahead** = expected charges and income for the next 30 days with a
   running balance, and the lowest projected point.
 
+Since 2026-12-09 the interface calls this value **spare** and the headline
+states whether the user is **covered** (spec section 14). The same module
+gains four small pure functions, all over data Warren already holds:
+
+| Function | Returns |
+|---|---|
+| `keptByPeriod` | For each completed pay period, the signed sum of spending-account transactions |
+| `projectCashFlow` with `setAside` | Spare and a look-ahead that start below spendable now by the amount set aside |
+| `projectCashFlow` with `hypothetical` | The same projection with one extra outflow, for the what-if |
+| `usualPace` | Median day-to-day spending by this day of past pay periods, and the current period's |
+
 **Why this is the headline.** Canadian surveys in 2026 put everyday cost of
 living first among money worries (64% name grocery costs as their biggest
 budget pressure; money is the top source of stress for 43%). The question
@@ -728,7 +741,7 @@ PostgreSQL as a second barrier.
 
 | Screen | Purpose |
 |---|---|
-| Home | Left to spend until payday and what it is based on, look-ahead of upcoming charges, alerts, then subscriptions and bills with totals, review queue, net worth summary |
+| Home | Whether the user is covered until payday and the sum behind the spare figure, the 30-day chart with a what-if, what was kept last pay period, a digest of what changed, upcoming charges, then recurring totals, review queue and net worth summary (spec section 14) |
 | Accounts | Balances, connection health, add connection, manual account, import |
 | Transactions | Search across accounts; transfer and recurring markers |
 | Investments | Holdings per brokerage account |
@@ -840,7 +853,8 @@ Phase 3 decision, but the cost structure is fixed by this design.
 | Plaid production approval is refused or slow | Medium | Cannot pass 10 connections | Apply early in Phase 3; import-only mode keeps the product usable |
 | SnapTrade pricing is unworkable | Low to medium | Brokerage sync too costly | Direct Questrade adapter as an alternative; Plaid Investments as a third |
 | Recurring detection gives false positives | High at first | Users distrust the home screen | Review queue; fixture tests grown from every miss |
-| Left-to-spend figure is wrong or misread | Medium | The headline misleads | Count only confirmed and high-confidence series; show what the figure is based on; label it "after commitments"; payday shown so the user can correct it |
+| Spare figure is wrong or misread | Medium | The headline misleads | Count only confirmed and high-confidence series; show the sum behind the figure; payday shown so the user can correct it |
+| A "to spend" figure encourages spending | Unknown; research did not settle it | The product works against its user | Headline states coverage, not spending money; kept and set-aside reward not spending; usual-pace comparison; wording is cheap to change again |
 | Merchant names vary too much to group | Medium | Missed subscriptions | Keep raw descriptions; improve rules and re-run |
 | A provider changes its API | Certain over time | One adapter breaks | Isolation in `packages/providers`; sandbox tests |
 | Canadian open banking arrives and changes the market | Medium, timing unknown | Aggregator model shifts | Provider interface absorbs a new official source as one more adapter |
@@ -889,6 +903,35 @@ Phase 3 decision, but the cost structure is fixed by this design.
 | 36 | Price change needs more than 3% and more than twice the prior spread | Exchange-rate wobble on foreign subscriptions is not a price rise |
 | 37 | Background jobs run in a separate worker process with catch-up on start | A development machine is not always on; Next.js is not a job runner |
 | 38 | TypeScript pinned to 6.0.x rather than 7 | The lint tooling supports TypeScript below 6.1 only |
+| 39 | Home headline states coverage ("Everything is covered until Friday's pay"); the figure is called spare and sits in the sum below (replaces "you have X to spend" on 2026-12-09) | A precise "to spend" figure can read as permission; research could not rule the risk out and the wording costs nothing |
+| 40 | "Kept" per completed pay period, computed from transactions and never stored | Rewards not spending; needs no input from the user |
+| 41 | "Set aside" is a note to Warren, not a transfer | Read-only access stays read-only; the user still gets a smaller spare figure |
+| 42 | What-if is the projection function with one hypothetical occurrence; nothing is stored | A decision tool for free; arithmetic, not advice |
+| 43 | Usual-pace comparison uses the user's own past pay periods, with no categories | A benchmark without a budget; first candidate to drop if it does not earn its place |
+| 44 | Home shows a digest since the last visit and says when nothing needs the user | A tracker people can leave alone is one they keep |
+| 45 | The 30-day chart marks only the lowest point on the line and shows money in and out as bars beneath | Per-charge markers cluttered the line and gave a $4 charge the weight of the rent |
+
+## Research on the home screen framing (2026-12-09)
+
+A multi-source research pass with claim-by-claim verification was run before
+the headline was changed. What it supports, and how strongly:
+
+| Finding | Strength | Source |
+|---|---|---|
+| Upkeep effort is the main reason people stop tracking their finances | One small US study | Epstein et al., CHI 2016: https://www.ncbi.nlm.nih.gov/pmc/articles/PMC5428074/ |
+| 49% of Canadians budget; 17% could benefit but do not | Nationally representative | Canadian Financial Capability Survey 2019: https://www.canada.ca/en/financial-consumer-agency/programs/research/canadian-financial-capability-survey-2019.html |
+| A figure with bills already accounted for gave 74% of testers peace of mind | Small prototype test, hypothetical choices | CFPB 2017: https://files.consumerfinance.gov/f/documents/201702_cfpb_Consumer-Insights-on-Managing-Spending.pdf |
+| Balance alerts plus an app cut overdraft charges by 24% | Large observational study | FCA Occasional Paper 10: https://www.fca.org.uk/publication/occasional-papers/occasional-paper-10.pdf |
+| People open a finance app far more on payday | Panel data | Olafsson and Pagel: https://www.nber.org/papers/w23945.pdf |
+| Whether a "to spend" figure raises spending | **Not established either way** | No verified study |
+
+Three papers bear directly on the last row but were not verified by the
+research pass and are treated as leads only: Ghosh and Huang, "Dynamic Budget
+Monitoring" (exact remaining-budget feedback reportedly raised spending);
+Lukas and Howard, "The Influence of Budgets on Consumer Spending" (budgets
+reportedly lower spending); Levi, "Personal Financial Information
+Presentation and Consumer Spending" (a figure beside the user's own past
+spending reportedly cut discretionary spending).
 
 ## Sources checked on 2026-12-09
 

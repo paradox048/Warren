@@ -3,11 +3,11 @@
 [![CI](https://github.com/paradox048/Warren/actions/workflows/ci.yml/badge.svg)](https://github.com/paradox048/Warren/actions/workflows/ci.yml)
 
 A personal finance tracker for Canadians that answers one question banks answer badly:
-**what do I have left to spend, after everything I am already committed to?**
+**am I covered until payday, and what is spare after everything I am already committed to?**
 
 Warren connects bank, credit card and brokerage accounts, finds recurring charges, pay
-deposits and regular savings on its own, and turns them into a single figure with the
-charges behind it. Nothing needs to be categorised or maintained by hand.
+deposits and regular savings on its own, and turns them into one plain statement with the
+sum behind it. Nothing needs to be categorised or maintained by hand.
 
 > Status: early development. See the [implementation plan](docs/plans/2026-12-09-warren-phase-1-plan.md)
 > for what is built so far.
