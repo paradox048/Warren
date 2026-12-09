@@ -1,0 +1,23 @@
+{
+  "name": "@warren/db",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Database schema, migrations and query functions.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "@warren/core": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
+  }
+}

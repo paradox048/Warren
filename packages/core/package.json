@@ -1,0 +1,21 @@
+{
+  "name": "@warren/core",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Shared types, money helpers and the pure domain logic. Depends on nothing else in the repo.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint ."
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
+  }
+}

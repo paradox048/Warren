@@ -1,0 +1,22 @@
+# Local development services. Only PostgreSQL runs in Docker; the app runs with Node.
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: warren
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-warren_dev}
+      POSTGRES_DB: warren
+    ports:
+      # 5433 on the host so it does not clash with a PostgreSQL already installed locally.
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - warren_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U warren -d warren"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  warren_pgdata:

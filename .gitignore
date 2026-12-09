@@ -24,3 +24,12 @@ imports/
 .DS_Store
 Thumbs.db
 *.log
+
+# Local working notes (not part of the public repo)
+.notes/
+
+# Next.js
+out/
+next-env.d.ts
+*.tsbuildinfo
+.vercel
