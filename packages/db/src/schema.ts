@@ -306,3 +306,27 @@ export const fxRates = pgTable(
   },
   (t) => [primaryKey({ columns: [t.date, t.from, t.to] })],
 );
+
+/** Money the user has told Warren not to count as spare. Warren moves nothing (spec 14.5). */
+export const setAsides = pgTable(
+  "set_asides",
+  {
+    id: id(),
+    userId: userId(),
+    amount: money("amount").notNull(),
+    currency: currency().notNull(),
+    createdAt: createdAt(),
+    /** Set when the user undoes it. A released set-aside no longer counts. */
+    releasedAt: timestamp("released_at", { withTimezone: true }),
+  },
+  (t) => [index("set_asides_user_idx").on(t.userId)],
+);
+
+/** One row per user: small facts about how they use Warren. */
+export const userState = pgTable("user_state", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  /** When Home was last opened. The digest reports what changed since then (spec 14.8). */
+  lastHomeVisitAt: timestamp("last_home_visit_at", { withTimezone: true }),
+});
