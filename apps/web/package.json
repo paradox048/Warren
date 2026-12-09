@@ -9,7 +9,9 @@
     "lint": "eslint .",
     "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run --passWithNoTests",
-    "worker": "tsx --env-file-if-exists=../../.env src/server/jobs/worker.ts"
+    "worker": "tsx --env-file-if-exists=../../.env src/server/jobs/worker.ts",
+    "user:create": "tsx --env-file-if-exists=../../.env scripts/create-user.ts",
+    "demo:seed": "tsx --env-file-if-exists=../../.env scripts/seed-demo.ts"
   },
   "dependencies": {
     "@warren/core": "workspace:*",
@@ -20,7 +22,8 @@
     "pg-boss": "12.41.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "tsx": "^4.23.15"
+    "tsx": "^4.23.15",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",

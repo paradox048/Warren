@@ -1,5 +1,6 @@
 import postgres from "postgres";
-import { createDb, runMigrations } from "../client";
+import { createDb } from "../client";
+import { runMigrations } from "../migrate";
 import { TEST_DATABASE_URL } from "./harness";
 
 /** Creates the test database if it is missing and brings its schema up to date. */

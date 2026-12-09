@@ -1,4 +1,7 @@
+import { eq } from "drizzle-orm";
 import { describe, expect, test } from "vitest";
+import { users } from "../schema";
+import { deleteUserByEmail, findUserIdByEmail } from "./users";
 import { createTestUser, withRollback } from "../testing/harness";
 import {
   createSetAside,
@@ -60,5 +63,20 @@ describe("last Home visit", () => {
       await recordHomeVisit(tx, alice, new Date("2026-12-09T15:00:00Z"));
       expect((await getLastHomeVisit(tx, alice))?.toISOString()).toBe("2026-12-09T15:00:00.000Z");
       expect(await getLastHomeVisit(tx, bob)).toBeNull();
+    }));
+});
+
+describe("administrator lookups", () => {
+  test("find a user by email, and delete one with everything under them", () =>
+    withRollback(async (tx) => {
+      const userId = await createTestUser(tx, "leaving");
+      await createSetAside(tx, userId, { amount: 100, currency: "CAD" });
+      const [row] = await tx.select().from(users).where(eq(users.id, userId));
+      const email = row?.email as string;
+      expect(await findUserIdByEmail(tx, email)).toBe(userId);
+      expect(await deleteUserByEmail(tx, email)).toBe(true);
+      expect(await findUserIdByEmail(tx, email)).toBeNull();
+      expect(await listOpenSetAsides(tx, userId)).toEqual([]);
+      expect(await deleteUserByEmail(tx, email)).toBe(false);
     }));
 });

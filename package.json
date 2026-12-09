@@ -16,7 +16,9 @@
     "db:up": "docker compose up -d postgres",
     "db:down": "docker compose down",
     "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm build",
-    "worker": "pnpm --filter @warren/web worker"
+    "worker": "pnpm --filter @warren/web worker",
+    "user:create": "pnpm --filter @warren/web user:create",
+    "demo:seed": "pnpm --filter @warren/web demo:seed"
   },
   "devDependencies": {
     "@eslint/js": "^10",

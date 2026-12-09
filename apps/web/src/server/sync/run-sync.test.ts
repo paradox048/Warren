@@ -143,14 +143,12 @@ describe("runSync", () => {
   test("a transaction the provider withdraws is removed", () =>
     withRollback(async (tx) => {
       const { userId, connectionId, fake, deps } = await setUp(tx);
-      fake
-        .page(null, { added: history, removed: [], cursor: "c1", hasMore: false })
-        .page("c1", {
-          added: [],
-          removed: [{ providerAccountId: "p-chq", providerId: "n4" }],
-          cursor: "c2",
-          hasMore: false,
-        });
+      fake.page(null, { added: history, removed: [], cursor: "c1", hasMore: false }).page("c1", {
+        added: [],
+        removed: [{ providerAccountId: "p-chq", providerId: "n4" }],
+        cursor: "c2",
+        hasMore: false,
+      });
       await runSync(tx, deps, userId, connectionId);
       expect(await runSync(tx, deps, userId, connectionId)).toMatchObject({
         status: "ok",

@@ -5,7 +5,8 @@
  * and queues every connection that has not synced in the last day, because a development
  * machine is not always on. After that it syncs daily and whenever a job is queued.
  */
-import { createDb, DEFAULT_DATABASE_URL, loadTokenKey, runMigrations } from "@warren/db";
+import { createDb, DEFAULT_DATABASE_URL, loadTokenKey } from "@warren/db";
+import { runMigrations } from "@warren/db/migrate";
 import { PgBoss } from "pg-boss";
 import { todayIn } from "../today";
 import {
