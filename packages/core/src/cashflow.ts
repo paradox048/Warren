@@ -24,9 +24,10 @@ export type HorizonReason =
   | "month_end";
 
 export interface ProjectedItem {
-  readonly seriesId: string;
+  /** Null for a what-if purchase, which belongs to no series. */
+  readonly seriesId: string | null;
   readonly label: string;
-  readonly kind: SeriesKind;
+  readonly kind: SeriesKind | "hypothetical";
   /** Date the item is expected, or today when it is overdue. */
   readonly date: IsoDate;
   /** In the display currency. Negative for a charge, positive for income. */
@@ -51,12 +52,21 @@ export interface CashFlowProjection {
   readonly committedTotal: number;
   /** Spendable now minus committed. Negative means a shortfall. */
   readonly leftToSpend: number;
+  /** Money the user has told Warren not to count (spec 14.5). */
+  readonly setAside: number;
+  /** What the interface shows: left to spend minus what is set aside. */
+  readonly spare: number;
   /** Everything expected in the next thirty days, in order, with a running balance. */
   readonly lookAhead: readonly ProjectedItem[];
   readonly lowestBalance: number;
   readonly lowestBalanceDate: IsoDate;
+  /** The lowest running balance before the horizon, after set-asides. */
+  readonly lowestBeforeHorizon: number;
   /** The running balance goes below zero before the horizon. */
   readonly shortfall: boolean;
+  /** There is a shortfall, and there would be none if the set-aside money were used. */
+  readonly shortfallOnlyFromSetAside: boolean;
+  readonly spendingAccountCount: number;
   /** Number of recurring charges the figure is based on. */
   readonly chargesCounted: number;
   /** Number of possible recurring charges left out because the user has not confirmed them. */
@@ -70,6 +80,17 @@ export interface CashFlowInput {
   readonly today: IsoDate;
   /** Display currency. Defaults to CAD. */
   readonly currency?: string;
+  /** Total of open set-asides, in the display currency. */
+  readonly setAside?: number;
+  /** One extra outflow to try out (spec 14.6). Nothing about it is stored. */
+  readonly hypothetical?: Hypothetical;
+}
+
+export interface Hypothetical {
+  readonly date: IsoDate;
+  /** A positive amount in the display currency. */
+  readonly amount: number;
+  readonly label?: string;
 }
 
 interface Occurrence {
@@ -156,6 +177,23 @@ export function projectCashFlow(input: CashFlowInput): CashFlowProjection {
     readonly order: number;
   }
   const pending: Pending[] = [];
+  const whatIf = input.hypothetical;
+  if (whatIf) {
+    if (whatIf.date < today) throw new RangeError("A what-if cannot be dated before today");
+    if (!(whatIf.amount > 0)) throw new RangeError("A what-if amount must be positive");
+    if (whatIf.date < end) {
+      pending.push({
+        seriesId: null,
+        label: whatIf.label ?? "Your purchase",
+        kind: "hypothetical",
+        date: whatIf.date,
+        amount: -Math.round(whatIf.amount),
+        overdue: false,
+        // After the day's pay and its regular charges.
+        order: 2,
+      });
+    }
+  }
   for (const s of [...income, ...outgoing]) {
     const isIncome = s.kind === "income";
     for (const occurrence of upcomingOccurrences(s, today, end)) {
@@ -176,13 +214,14 @@ export function projectCashFlow(input: CashFlowInput): CashFlowProjection {
       a.date.localeCompare(b.date) ||
       a.order - b.order ||
       a.amount - b.amount ||
-      a.seriesId.localeCompare(b.seriesId),
+      (a.seriesId ?? "").localeCompare(b.seriesId ?? ""),
   );
 
-  let balance = spendableNow;
-  let lowestBalance = spendableNow;
+  const setAside = Math.max(0, Math.round(input.setAside ?? 0));
+  let balance = spendableNow - setAside;
+  let lowestBalance = balance;
   let lowestBalanceDate = today;
-  let lowestBeforeHorizon = spendableNow;
+  let lowestBeforeHorizon = balance;
   const timeline: ProjectedItem[] = pending.map((entry) => {
     const { seriesId, label, kind, date, amount, overdue } = entry;
     const item = { seriesId, label, kind, date, amount, overdue };
@@ -195,7 +234,9 @@ export function projectCashFlow(input: CashFlowInput): CashFlowProjection {
     return { ...item, balanceAfter: balance };
   });
 
-  const committed = timeline.filter((item) => item.kind !== "income" && item.date < horizon);
+  const committed = timeline.filter(
+    (item) => item.kind !== "income" && item.kind !== "hypothetical" && item.date < horizon,
+  );
   const committedTotal = committed.reduce((total, item) => total - item.amount, 0);
 
   return {
@@ -208,10 +249,15 @@ export function projectCashFlow(input: CashFlowInput): CashFlowProjection {
     committed,
     committedTotal,
     leftToSpend: spendableNow - committedTotal,
+    setAside,
+    spare: spendableNow - committedTotal - setAside,
     lookAhead: timeline.filter((item) => item.date < lookAheadEnd),
     lowestBalance,
     lowestBalanceDate,
+    lowestBeforeHorizon,
     shortfall: lowestBeforeHorizon < 0,
+    shortfallOnlyFromSetAside: lowestBeforeHorizon < 0 && lowestBeforeHorizon + setAside >= 0,
+    spendingAccountCount: spending.size,
     chargesCounted: outgoing.length,
     awaitingReview: onSpending.filter(needsReview).length,
   };
@@ -236,4 +282,43 @@ export function shortfallAlert(projection: CashFlowProjection): AlertDraft | nul
         ? "Your known charges before the end of the month come to more than you have available."
         : "Your known charges before your next payday come to more than you have available.",
   };
+}
+
+export type HeadlineState =
+  | "no_accounts"
+  | "short"
+  | "short_unless_set_aside"
+  | "covered_pay_due"
+  | "covered_until_payday"
+  | "covered_until_month_end";
+
+export interface Headline {
+  readonly state: HeadlineState;
+  /** The horizon the statement runs to. */
+  readonly until: IsoDate;
+  /** How far below zero the balance goes before the horizon; zero when covered. */
+  readonly shortBy: number;
+}
+
+/**
+ * Which headline Home shows (spec 14.3). Worked out here so that every client words
+ * the same situation the same way.
+ */
+export function headlineFor(projection: CashFlowProjection): Headline {
+  const until = projection.horizon;
+  if (projection.spendingAccountCount === 0) return { state: "no_accounts", until, shortBy: 0 };
+  if (projection.shortfall) {
+    return {
+      state: projection.shortfallOnlyFromSetAside ? "short_unless_set_aside" : "short",
+      until,
+      shortBy: -projection.lowestBeforeHorizon,
+    };
+  }
+  const state =
+    projection.horizonReason === "payday"
+      ? "covered_until_payday"
+      : projection.horizonReason === "payday_due"
+        ? "covered_pay_due"
+        : "covered_until_month_end";
+  return { state, until, shortBy: 0 };
 }

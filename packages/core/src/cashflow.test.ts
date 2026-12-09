@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { projectCashFlow, shortfallAlert, upcomingOccurrences } from "./cashflow";
+import { headlineFor, projectCashFlow, shortfallAlert, upcomingOccurrences } from "./cashflow";
 import type { FxRate } from "./fx";
 import type { Account, RecurringSeries } from "./model";
 
@@ -366,5 +366,159 @@ describe("upcomingOccurrences", () => {
       "2026-12-15",
     );
     expect(dates.map((d) => d.date)).toEqual(["2026-12-08"]);
+  });
+});
+
+describe("set aside (spec 14.5)", () => {
+  const netflix = () => series({ lastDate: "2026-11-10", nextDate: "2026-12-10" });
+
+  test("lowers spare and the running balance, but not spendable now or left to spend", () => {
+    const result = projectCashFlow({
+      accounts: [chequing, card],
+      series: [pay(), netflix()],
+      rates: [],
+      today: TODAY,
+      setAside: 30000,
+    });
+    expect(result).toMatchObject({
+      spendableNow: 220000,
+      leftToSpend: 218101,
+      setAside: 30000,
+      spare: 188101,
+      shortfall: false,
+    });
+    expect(result.lookAhead[0]?.balanceAfter).toBe(188101);
+    expect(result.lowestBalance).toBe(188101);
+  });
+
+  test("a shortfall caused only by set-aside money is reported as such", () => {
+    const result = projectCashFlow({
+      accounts: [chequing, card],
+      series: [pay(), netflix()],
+      rates: [],
+      today: TODAY,
+      setAside: 219000,
+    });
+    expect(result).toMatchObject({
+      shortfall: true,
+      shortfallOnlyFromSetAside: true,
+      lowestBeforeHorizon: -899,
+    });
+    expect(headlineFor(result)).toEqual({
+      state: "short_unless_set_aside",
+      until: "2026-12-11",
+      shortBy: 899,
+    });
+  });
+
+  test("a real shortfall is not blamed on the set-aside", () => {
+    const tight: Account = { ...chequing, balance: 80500 }; // 500 after the card
+    const result = projectCashFlow({
+      accounts: [tight, card],
+      series: [pay(), netflix()],
+      rates: [],
+      today: TODAY,
+      setAside: 100,
+    });
+    expect(result).toMatchObject({ shortfall: true, shortfallOnlyFromSetAside: false });
+    expect(headlineFor(result).state).toBe("short");
+  });
+});
+
+describe("what if (spec 14.6)", () => {
+  const netflix = () => series({ lastDate: "2026-11-10", nextDate: "2026-12-10" });
+  const run = (
+    hypothetical: { date: string; amount: number },
+    accounts: Account[] = [chequing, card],
+  ) =>
+    projectCashFlow({
+      accounts,
+      series: [pay(), netflix()],
+      rates: [],
+      today: TODAY,
+      hypothetical,
+    });
+
+  test("a purchase after payday changes the look-ahead but not what is spoken for", () => {
+    const result = run({ date: "2026-12-12", amount: 40000 });
+    expect(result).toMatchObject({ committedTotal: 1899, leftToSpend: 218101, shortfall: false });
+    const item = result.lookAhead.find((i) => i.kind === "hypothetical");
+    expect(item).toMatchObject({
+      seriesId: null,
+      label: "Your purchase",
+      date: "2026-12-12",
+      amount: -40000,
+      balanceAfter: 418101,
+    });
+  });
+
+  test("a purchase before payday that is too large is a shortfall", () => {
+    const result = run({ date: TODAY, amount: 219000 });
+    expect(result).toMatchObject({
+      shortfall: true,
+      lowestBalance: -899,
+      lowestBalanceDate: "2026-12-10",
+    });
+    // The purchase itself is not a commitment.
+    expect(result.committedTotal).toBe(1899);
+    expect(headlineFor(result)).toMatchObject({ state: "short", shortBy: 899 });
+  });
+
+  test("on a day with pay and a charge, the purchase comes last", () => {
+    const onPayday = series({ lastDate: "2026-11-11", nextDate: "2026-12-11" });
+    const result = projectCashFlow({
+      accounts: [chequing, card],
+      series: [pay(), onPayday],
+      rates: [],
+      today: TODAY,
+      hypothetical: { date: "2026-12-11", amount: 1000 },
+    });
+    expect(result.lookAhead.slice(0, 3).map((i) => i.kind)).toEqual([
+      "income",
+      "subscription",
+      "hypothetical",
+    ]);
+  });
+
+  test("a large purchase after payday can overdraw later without being a shortfall before payday", () => {
+    const result = run({ date: "2026-12-12", amount: 500000 });
+    expect(result.shortfall).toBe(false);
+    expect(result.lowestBalance).toBeLessThan(0);
+    expect(result.lowestBalanceDate).toBe("2026-12-12");
+  });
+
+  test("a date before today or a non-positive amount is rejected", () => {
+    expect(() => run({ date: "2026-12-08", amount: 100 })).toThrow(RangeError);
+    expect(() => run({ date: TODAY, amount: 0 })).toThrow(RangeError);
+  });
+
+  test("a date beyond the look-ahead is ignored", () => {
+    expect(
+      run({ date: "2027-03-01", amount: 100 }).lookAhead.some((i) => i.kind === "hypothetical"),
+    ).toBe(false);
+  });
+});
+
+describe("headline (spec 14.3)", () => {
+  test("covered until payday", () => {
+    expect(headlineFor(project([pay()]))).toEqual({
+      state: "covered_until_payday",
+      until: "2026-12-11",
+      shortBy: 0,
+    });
+  });
+  test("covered, pay due", () => {
+    expect(
+      headlineFor(project([pay({ lastDate: "2026-11-25", nextDate: "2026-12-09" })])).state,
+    ).toBe("covered_pay_due");
+  });
+  test("covered until the end of the month when no income is known", () => {
+    expect(headlineFor(project([]))).toMatchObject({
+      state: "covered_until_month_end",
+      until: "2027-01-01",
+    });
+  });
+  test("no spending accounts", () => {
+    expect(headlineFor(project([], [savings])).state).toBe("no_accounts");
   });
 });

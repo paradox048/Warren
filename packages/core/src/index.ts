@@ -6,6 +6,7 @@ export * from "./merchants/normalise";
 export * from "./model";
 export * from "./money";
 export * from "./networth";
+export * from "./periods";
 export * from "./recurring/detect";
 export * from "./recurring/interval";
 export * from "./recurring/reconcile";
