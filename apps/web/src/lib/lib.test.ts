@@ -1,0 +1,218 @@
+import { describe, expect, test } from "vitest";
+import { buildChart } from "./chart";
+import {
+  dayCell,
+  fullDate,
+  headlineText,
+  list,
+  money,
+  moneyRound,
+  onDay,
+  plural,
+  relativeDay,
+  shortDate,
+  spareUntil,
+} from "./format";
+
+const TODAY = "2026-12-09";
+
+describe("money", () => {
+  test("cents, thousands and a real minus sign", () => {
+    expect(money(204147)).toBe("$2,041.47");
+    expect(money(-8500)).toBe("\u2212$85.00");
+    expect(money(240000, { plus: true })).toBe("+$2,400.00");
+    expect(money(0, { plus: true })).toBe("$0.00");
+    expect(money(5)).toBe("$0.05");
+    expect(money(123456789)).toBe("$1,234,567.89");
+    expect(moneyRound(194999)).toBe("$1,950");
+    expect(moneyRound(-195000)).toBe("\u2212$1,950");
+    expect(moneyRound(240000, { plus: true })).toBe("+$2,400");
+  });
+});
+
+describe("dates", () => {
+  test("are read as calendar days, whatever the machine's time zone", () => {
+    expect(fullDate(TODAY)).toBe("Wednesday, December 9");
+    expect(shortDate("2026-12-16")).toBe("Dec 16");
+    expect(dayCell("2026-12-10")).toBe("Thu 10");
+  });
+  test("near days are named", () => {
+    expect(relativeDay(TODAY, TODAY)).toBe("today");
+    expect(relativeDay("2026-12-10", TODAY)).toBe("tomorrow");
+    expect(relativeDay("2026-12-11", TODAY)).toBe("Friday");
+    expect(relativeDay("2026-12-20", TODAY)).toBe("December 20");
+    expect(relativeDay("2026-12-07", TODAY)).toBe("on Monday");
+    expect(onDay("2026-12-11", TODAY)).toBe("on Friday");
+    expect(onDay("2026-12-10", TODAY)).toBe("tomorrow");
+    expect(onDay("2027-01-05", TODAY)).toBe("on January 5");
+  });
+});
+
+describe("the headline", () => {
+  const h = (
+    state: Parameters<typeof headlineText>[0]["state"],
+    shortBy = 0,
+    until = "2026-12-11",
+  ) => ({ state, until, shortBy });
+  test("says covered without a figure", () => {
+    expect(headlineText(h("covered_until_payday"), "payday")).toBe(
+      "Everything is covered until Friday\u2019s pay.",
+    );
+    expect(headlineText(h("covered_pay_due"), "payday_due")).toBe(
+      "Everything is covered. Your pay is due.",
+    );
+    expect(headlineText(h("covered_until_month_end", 0, "2027-01-01"), "month_end")).toBe(
+      "Everything is covered until the end of December.",
+    );
+    expect(headlineText(h("covered_until_payday"), "payday")).not.toMatch(/\$/);
+  });
+  test("says how short, and before what", () => {
+    expect(headlineText(h("short", 4585), "payday")).toBe(
+      "You are $45.85 short before Friday\u2019s pay.",
+    );
+    expect(headlineText(h("short", 4585, "2027-01-01"), "month_end")).toBe(
+      "You are $45.85 short before the end of December.",
+    );
+    expect(headlineText(h("short_unless_set_aside", 899), "payday")).toBe(
+      "You are $8.99 short unless you use money you set aside.",
+    );
+    expect(headlineText(h("no_accounts"), "month_end")).toBe(
+      "Add an account to see where you stand.",
+    );
+  });
+  test("the label under the spare figure", () => {
+    expect(spareUntil("2026-12-11", "payday")).toBe("spare until Friday");
+    expect(spareUntil("2027-01-01", "month_end")).toBe("spare until the end of December");
+  });
+});
+
+test("lists and plurals", () => {
+  expect(list([])).toBe("");
+  expect(list(["A"])).toBe("A");
+  expect(list(["A", "B"])).toBe("A and B");
+  expect(list(["A", "B", "C"])).toBe("A, B and C");
+  expect(plural(1, "charge")).toBe("1 charge");
+  expect(plural(3, "charge")).toBe("3 charges");
+});
+
+describe("the 30-day chart", () => {
+  const item = (
+    date: string,
+    amount: number,
+    balanceAfter: number,
+    label: string,
+    kind = amount > 0 ? "income" : "bill",
+  ) => ({ date, amount, balanceAfter, label, kind });
+  const base = {
+    today: TODAY,
+    start: 212647,
+    lookAhead: [
+      item("2026-12-10", -8500, 204147, "Rogers"),
+      item("2026-12-11", 240000, 444147, "Northwind"),
+      item("2026-12-25", 240000, 684147, "Northwind"),
+      item("2027-01-01", -195000, 489147, "Rent"),
+    ],
+    lowestBalance: 204147,
+    lowestBalanceDate: "2026-12-10",
+  };
+
+  test("the scale is round, starts at zero and holds the highest balance", () => {
+    const chart = buildChart(base);
+    expect(chart.gridlines.map((g) => g.label)).toEqual(["$2,500", "$5,000", "$7,500"]);
+    expect(chart.zeroTop).toBe("94.74%");
+    // Higher balances sit higher on the page.
+    expect(chart.gridlines[0]!.y).toBeGreaterThan(chart.gridlines[2]!.y);
+    for (const y of [...chart.line.matchAll(/,(\d+(?:\.\d+)?)/g)].map((m) => Number(m[1]))) {
+      expect(y).toBeGreaterThanOrEqual(0);
+      expect(y).toBeLessThanOrEqual(190);
+    }
+  });
+
+  test("the line steps on the day of each change and runs to the right edge", () => {
+    const chart = buildChart(base);
+    expect(chart.line.startsWith("M0,")).toBe(true);
+    expect(chart.line).toContain(" L33.3,");
+    expect(chart.line).toContain(" L66.7,");
+    expect(chart.line.endsWith(" H1000")).toBe(true);
+    expect(chart.area.endsWith(" V180 H0 Z")).toBe(true);
+  });
+
+  test("one marker, at the lowest point", () => {
+    expect(buildChart(base).low).toMatchObject({
+      day: 1,
+      left: "3.33%",
+      balance: 204147,
+      short: false,
+    });
+    const short = buildChart({ ...base, lowestBalance: -4585, lowestBalanceDate: TODAY });
+    expect(short.low).toMatchObject({ day: 0, short: true });
+  });
+
+  test("pay is a dashed line with a label; the largest charge is labelled when there is room", () => {
+    const chart = buildChart(base);
+    expect(chart.payLines).toEqual([66.7, 533.3]);
+    expect(chart.labels).toEqual([
+      { left: "6.67%", text: "Pay +$2,400", tone: "in" },
+      { left: "53.33%", text: "Pay +$2,400", tone: "in" },
+      { left: "76.67%", text: "Rent \u2212$1,950", tone: "out" },
+    ]);
+    const crowded = buildChart({
+      ...base,
+      lookAhead: [
+        item("2026-12-11", 240000, 452647, "Northwind"),
+        item("2026-12-12", -195000, 257647, "Rent"),
+      ],
+    });
+    expect(crowded.labels.map((l) => l.text)).toEqual(["Pay +$2,400"]);
+  });
+
+  test("bars are sized by amount, in above the line and out below", () => {
+    const { flows } = buildChart(base);
+    expect(flows.map((f) => f.tone)).toEqual(["out", "in", "in", "out"]);
+    const height = (i: number) => Number.parseFloat(flows[i]!.height);
+    expect(height(0)).toBe(3); // $85 is a tick, not the same mark as the rent
+    expect(height(1)).toBe(24);
+    expect(height(3)).toBeGreaterThan(15);
+    expect(Number.parseFloat(flows[1]!.top)).toBeLessThan(28);
+    expect(Number.parseFloat(flows[0]!.top)).toBeGreaterThan(28);
+    expect(flows[0]!.label).toBe("Rogers, tomorrow, \u2212$85.00");
+  });
+
+  test("a what-if purchase is its own bar, beside that day's charges", () => {
+    const chart = buildChart({
+      ...base,
+      lookAhead: [
+        item("2026-12-10", -8500, 204147, "Rogers"),
+        item("2026-12-10", -40000, 164147, "Your purchase", "hypothetical"),
+      ],
+      lowestBalance: 164147,
+    });
+    expect(chart.hasPurchase).toBe(true);
+    expect(chart.flows.map((f) => f.tone)).toEqual(["out", "mine"]);
+    expect(chart.flows[1]!.left).toContain("+ 8px");
+    // A purchase is never labelled as the largest charge.
+    expect(chart.labels).toEqual([{ left: "3.33%", text: "Rogers \u2212$85", tone: "out" }]);
+  });
+
+  test("the date axis starts at today and marks each week", () => {
+    expect(buildChart(base).ticks.map((t) => t.text)).toEqual([
+      "Today",
+      "Dec 16",
+      "Dec 23",
+      "Dec 30",
+      "Jan 6",
+    ]);
+  });
+
+  test("an empty look-ahead still draws a flat line", () => {
+    const chart = buildChart({
+      today: TODAY,
+      start: 0,
+      lookAhead: [],
+      lowestBalance: 0,
+      lowestBalanceDate: TODAY,
+    });
+    expect(chart.line).toMatch(/^M0,\d+(\.\d+)? H1000$/);
+    expect(chart.flows).toEqual([]);
+  });
+});

@@ -62,10 +62,9 @@ describe("every route", () => {
       let checked = 0;
       for (const file of files) {
         const name = relative(root, file).split(sep).slice(0, -1).join("/");
-        const routeModule = (await import(/* @vite-ignore */ `@/app/api/v1/${name}/route`)) as Record<
-          string,
-          unknown
-        >;
+        const routeModule = (await import(
+          /* @vite-ignore */ `@/app/api/v1/${name}/route`
+        )) as Record<string, unknown>;
         for (const method of METHODS) {
           const handler = routeModule[method];
           if (typeof handler !== "function") continue;

@@ -33,3 +33,6 @@ out/
 next-env.d.ts
 *.tsbuildinfo
 .vercel
+
+# Local assistant tooling
+.claude/
