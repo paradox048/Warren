@@ -48,6 +48,7 @@ const CASES: readonly (readonly [string, string])[] = [
   ["7-ELEVEN 34021 CALGARY AB", "7-ELEVEN"],
   ["PETRO-CANADA 91234 OTTAWA ON", "PETRO-CANADA"],
   ["407 ETR", "407 ETR"],
+  ["AMAZON.CA*1Z2Y3X4W5 AMAZON.CA BC", "AMAZON"],
   ["UBER CANADA/UBERTRIP TORONTO ON", "UBER CANADA UBERTRIP"],
   // Names that contain a known merchant's name but are a different business
   ["TACO BELL #3321 TORONTO ON", "TACO BELL"],

@@ -144,7 +144,11 @@ function clean(text: string): string {
   s = s.replace(/'/g, "");
   s = s.replace(/[^A-Z0-9&+#-]+/g, " ");
   s = s.replace(/(^|\s)-+|-+(\s|$)/g, " "); // hyphens that are not inside a word
-  const tokens = s.split(/\s+/).filter((t) => t !== "" && !isReferenceToken(t));
+  const tokens = s
+    .split(/\s+/)
+    .filter((t) => t !== "" && !isReferenceToken(t))
+    // "AMAZON.CA*1Z2Y3 AMAZON.CA" would otherwise read "AMAZON AMAZON".
+    .filter((t, i, all) => i === 0 || t !== all[i - 1]);
   return tokens.join(" ");
 }
 

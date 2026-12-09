@@ -5,7 +5,8 @@
   "description": "Shared types, money helpers and the pure domain logic. Depends on nothing else in the repo.",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./testing": "./src/testing/index.ts"
   },
   "scripts": {
     "test": "vitest run",

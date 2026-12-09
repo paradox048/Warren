@@ -495,7 +495,31 @@ and yearly.
 - The expected amount is the last charge. The next expected date is the last
   date plus the interval.
 
-**Price change.** Recorded when the latest charge differs from the median of
+**Order of detection, added while building the detector.** Real statements
+showed three cases the rules above did not settle:
+
+1. *Exact prices first.* The charges at one exact price (within 3% of each
+   other) are fitted on their own before anything else. This finds a
+   subscription even when the same merchant also has one-off purchases, and it
+   separates two plans at one merchant. What is left over is then fitted as a
+   whole, which covers variable bills and prices that creep by a few percent.
+2. *A schedule must explain the merchant's recent activity.* Three visits to a
+   coffee shop sometimes fall a week apart by chance. A fitted run is accepted
+   only if it accounts for at least 80% of that merchant's transactions in the
+   last six intervals.
+3. *The first charge at a new price.* A charge that lands on a series' next
+   expected date joins the series even at a different price, provided the new
+   amount is between 0.5 and 1.6 times the old one. Two runs at different
+   prices are joined when the second begins where the first would have
+   continued. Without this a rise of more than 15% would look like one
+   subscription ending and another beginning, and would be counted twice.
+
+*Fixed or variable* is decided by how often the amount leaves its level by more
+than 15%: on more than a third of the last twelve charges means variable. A
+single price rise, however large, stays fixed.
+
+**Price change.** Looked for only in a series that normally charges the same
+amount from one occurrence to the next. Recorded when the latest charge differs from the median of
 the previous three (or fewer) by more than 3% and by more than twice the spread
 of those previous charges. The second condition stops exchange-rate movement on
 a foreign-currency subscription from raising an alert every month.
