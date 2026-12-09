@@ -1,5 +1,12 @@
-import { PACKAGE_NAME as CORE } from "@warren/core";
+export * from "./client";
+export * from "./crypto";
+export * from "./queries/accounts";
+export * from "./queries/alerts";
+export * from "./queries/connections";
+export * from "./queries/misc";
+export * from "./queries/provider-users";
+export * from "./queries/recurring";
+export * from "./queries/transactions";
+export * as schema from "./schema";
 
 export const PACKAGE_NAME = "@warren/db";
-/** Packages this one is allowed to depend on. */
-export const DEPENDS_ON = [CORE] as const;

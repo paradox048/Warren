@@ -1,0 +1,129 @@
+import {
+  DEFAULT_SPENDING_TYPES,
+  type Account,
+  type AccountType,
+  type RegisteredType,
+} from "@warren/core";
+import { and, asc, eq } from "drizzle-orm";
+import type { Executor } from "../client";
+import { accounts } from "../schema";
+import { toAccount } from "./rows";
+
+export async function listAccounts(db: Executor, userId: string): Promise<Account[]> {
+  const rows = await db
+    .select()
+    .from(accounts)
+    .where(eq(accounts.userId, userId))
+    .orderBy(asc(accounts.createdAt), asc(accounts.id));
+  return rows.map(toAccount);
+}
+
+export async function getAccount(
+  db: Executor,
+  userId: string,
+  id: string,
+): Promise<Account | null> {
+  const [row] = await db
+    .select()
+    .from(accounts)
+    .where(and(eq(accounts.userId, userId), eq(accounts.id, id)));
+  return row ? toAccount(row) : null;
+}
+
+export interface NewAccount {
+  readonly connectionId?: string | null;
+  readonly providerAccountId?: string | null;
+  readonly name: string;
+  readonly type: AccountType;
+  readonly registeredType?: RegisteredType;
+  readonly currency: string;
+  readonly balance?: number;
+  readonly balanceAsOf?: string | null;
+  readonly isSpending?: boolean;
+}
+
+export async function createAccount(
+  db: Executor,
+  userId: string,
+  input: NewAccount,
+): Promise<Account> {
+  const [row] = await db
+    .insert(accounts)
+    .values({
+      userId,
+      connectionId: input.connectionId ?? null,
+      providerAccountId: input.providerAccountId ?? null,
+      name: input.name,
+      type: input.type,
+      registeredType: input.registeredType ?? "none",
+      currency: input.currency,
+      balance: input.balance ?? 0,
+      balanceAsOf: input.balanceAsOf ?? null,
+      isSpending: input.isSpending ?? DEFAULT_SPENDING_TYPES.includes(input.type),
+    })
+    .returning();
+  return toAccount(row as NonNullable<typeof row>);
+}
+
+export type AccountPatch = Partial<
+  Pick<Account, "name" | "type" | "registeredType" | "balance" | "balanceAsOf" | "isSpending">
+>;
+
+export async function updateAccount(
+  db: Executor,
+  userId: string,
+  id: string,
+  patch: AccountPatch,
+): Promise<Account | null> {
+  if (Object.keys(patch).length === 0) return getAccount(db, userId, id);
+  const [row] = await db
+    .update(accounts)
+    .set(patch)
+    .where(and(eq(accounts.userId, userId), eq(accounts.id, id)))
+    .returning();
+  return row ? toAccount(row) : null;
+}
+
+/**
+ * Creates or refreshes an account reported by a provider. The balance and name follow
+ * the provider; whether it is a spending account stays as the user set it.
+ */
+export async function upsertProviderAccount(
+  db: Executor,
+  userId: string,
+  connectionId: string,
+  input: Required<
+    Pick<NewAccount, "providerAccountId" | "name" | "type" | "currency" | "balance">
+  > &
+    Pick<NewAccount, "registeredType" | "balanceAsOf">,
+): Promise<Account> {
+  const [existing] = await db
+    .select()
+    .from(accounts)
+    .where(
+      and(
+        eq(accounts.userId, userId),
+        eq(accounts.connectionId, connectionId),
+        eq(accounts.providerAccountId, input.providerAccountId as string),
+      ),
+    );
+  if (!existing) return createAccount(db, userId, { ...input, connectionId });
+  const [row] = await db
+    .update(accounts)
+    .set({
+      name: input.name,
+      balance: input.balance,
+      balanceAsOf: input.balanceAsOf ?? existing.balanceAsOf,
+    })
+    .where(and(eq(accounts.userId, userId), eq(accounts.id, existing.id)))
+    .returning();
+  return toAccount(row as NonNullable<typeof row>);
+}
+
+export async function deleteAccount(db: Executor, userId: string, id: string): Promise<boolean> {
+  const rows = await db
+    .delete(accounts)
+    .where(and(eq(accounts.userId, userId), eq(accounts.id, id)))
+    .returning({ id: accounts.id });
+  return rows.length > 0;
+}
