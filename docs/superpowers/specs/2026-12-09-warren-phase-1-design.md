@@ -4,8 +4,9 @@ Date: 2026-12-09
 Status: awaiting review
 
 Warren is a personal finance tracker for Canadians. It pulls bank, card and
-brokerage accounts into one place and leads with what the user is committed to
-paying: subscriptions and bills. The repository is named BunnyBank; the product
+brokerage accounts into one place and leads with one figure: what the user has
+left to spend before their next payday, after everything they are already
+committed to paying. The repository is named BunnyBank; the product
 is named Warren. ("Bank" in a Canadian business name is restricted to actual
 banks, so it is not used in the product name.)
 
@@ -14,8 +15,11 @@ banks, so it is not used in the product name.)
 Warren keeps the familiar shape of existing trackers such as Monarch (accounts,
 transactions, net worth) and changes three things:
 
-1. **Subscription-first home.** The first screen shows every recurring outflow,
-   its yearly cost, price changes, and anything needing review.
+1. **Left to spend, with no chores.** The first screen answers "am I okay?":
+   money available until the next payday after known bills, subscriptions and
+   regular savings, followed by what is coming up. Subscriptions and bills are
+   the explanation one tap away, not the destination. Nothing in the product
+   requires the user to categorise or maintain anything.
 2. **Canada-first.** CIBC, Questrade and Wealthsimple are the main case, not an
    afterthought. CAD is the display currency. Registered account types (TFSA,
    RRSP, FHSA) are recognised.
@@ -24,6 +28,11 @@ transactions, net worth) and changes three things:
 
 Target user: Canadians who self-direct their investing (Questrade and
 Wealthsimple users). The first user is the founder, with CIBC and Questrade.
+
+The headline was changed from "subscription-first" on 2026-12-09. Surveys of
+Canadians put everyday cost of living, not subscriptions, as the main money
+worry, and a subscription audit is an occasional task whereas "am I okay?" is a
+weekly one. The recurring detector remains the engine behind the new headline.
 
 Work is prioritised by asymmetric upside: build what is cheap and capped in cost
 but open-ended in value (recurring detection, the provider interface, the
@@ -34,8 +43,8 @@ Canadian niche), and skip or defer what is costly before the core is proven
 
 | Phase | Contents |
 |---|---|
-| **1: Core (this spec)** | Multi-provider sync, transactions, holdings, recurring detection, net worth, import fallback, sign-in |
-| 2: Planning | Editable categories and rules, budgets, goals, forecasting, registered-account contribution tracking, investment performance |
+| **1: Core (this spec)** | Multi-provider sync, transactions, holdings, recurring detection, left-to-spend projection, net worth, import fallback, sign-in |
+| 2: Planning | Editable categories and rules, budgets, goals, long-range forecasting, price-creep tracking, registered-account contribution tracking, investment performance |
 | 3: Product | Public sign-up, partner sharing, billing, email and push alerts, iPhone and Android apps (Expo) |
 
 Each later phase gets its own spec.
@@ -49,7 +58,9 @@ Each later phase gets its own spec.
 - Import statements: CIBC CSV export and OFX/QFX files.
 - Manual accounts: name, type, value, currency, updated by hand.
 - Any number of connections per user, across all providers.
-- Recurring detection covering subscriptions and bills.
+- Recurring detection covering subscriptions, bills, income and regular
+  savings.
+- Left-to-spend figure and a 30-day look-ahead of expected charges.
 - Transfer detection between the user's own accounts.
 - Net worth with daily history.
 - Multi-currency storage with totals shown in CAD.
@@ -58,7 +69,7 @@ Each later phase gets its own spec.
 
 ### Out of scope
 
-Budgets, goals, forecasting, editable categories, category rules, investment
+Budgets, goals, forecasting beyond the 30-day look-ahead, editable categories, category rules, investment
 trades and performance, contribution-room tracking, partner sharing, billing,
 email or push notifications, mobile apps, a column-mapping importer, public
 sign-up, production deployment.
@@ -143,19 +154,23 @@ else changes.
 - Records the outcome of every run on the connection: status, time, error code
   and a plain-language reason.
 - After a successful sync it runs, in order: transfer detection, recurring
-  detection, balance snapshot.
+  detection, balance snapshot, shortfall check.
 
 ### 5.3 Transfer detector (`packages/core`)
 
 Pairs an outflow in one of the user's accounts with a matching inflow in
 another: same amount in the same currency, opposite sign, dates within three
-days. Paired transactions are marked as transfers and excluded from recurring
-detection and from spending. Credit card payments and brokerage deposits are
-the main cases.
+days. Paired transactions are marked as transfers and excluded from spending.
+Transfers between two spending accounts, such as a credit card payment, are
+also excluded from recurring detection. Transfers from a spending account to a
+non-spending account, such as a regular deposit to Questrade, are passed to the
+recurring detector as possible regular savings.
 
 ### 5.4 Recurring detector (`packages/core`)
 
-Input: a user's non-transfer outflows. Output: a list of recurring series.
+Input: a user's non-transfer outflows, their inflows, and their transfers out
+to non-spending accounts. Output: a list of recurring series. Outflows, inflows
+and savings transfers are grouped separately and go through the same steps.
 
 1. **Normalise the merchant.** Strip reference numbers, store numbers,
    locations and payment-processor prefixes from the description. Use the
@@ -177,7 +192,13 @@ Input: a user's non-transfer outflows. Output: a list of recurring series.
 7. **Classify** each series as a *subscription* (cancellable: streaming,
    software, memberships) or a *bill* (fixed commitment: rent, utilities,
    insurance, phone, loan payments), from the known-merchant list and the
-   provider's category. The user can switch a series between the two.
+   provider's category. The user can switch a series between the two. A
+   recurring inflow is classified as *income*, and a recurring transfer to a
+   non-spending account as a *saving*.
+
+Recurring income needs at least two deposits from the same source at a regular
+interval. Its next expected date sets the horizon for the left-to-spend figure
+(section 5.5).
 
 High-confidence series appear on the home screen immediately. Low-confidence
 series wait in a review queue for the user to confirm or dismiss.
@@ -195,27 +216,58 @@ Alerts raised:
 - a price increase on an active series;
 - a charge on a series the user marked cancelled;
 - two active series from the same merchant (possible duplicate);
-- a new series detected.
+- a new series detected;
+- a projected shortfall: the look-ahead balance falls below zero before the
+  next income date.
 
-### 5.5 Net worth (`packages/core` and `db`)
+### 5.5 Cash-flow projection (`packages/core`)
+
+A pure function. Input: spending-account balances, active recurring series and
+today's date. Output: the left-to-spend figure and a dated look-ahead.
+
+- **Spending accounts** are the accounts day-to-day money moves through. By
+  default these are chequing accounts and credit cards; the user can change the
+  flag on any account. Savings, investment, loan and asset accounts are
+  excluded by default.
+- **Spendable now** = chequing balances minus credit card balances owed, across
+  spending accounts, in CAD.
+- **Horizon** = the next expected income date. If no recurring income has been
+  detected, the horizon is the end of the calendar month and the screen says
+  so.
+- **Committed** = every expected occurrence, between today and the horizon, of
+  an active subscription, bill or saving series.
+- **Left to spend** = spendable now minus committed.
+- **Look-ahead** = each expected charge and income for the next 30 days in date
+  order, with the running projected balance, and the lowest projected balance
+  and its date.
+
+Only confirmed and high-confidence series are counted. Items in the review
+queue are left out, and the screen states how many charges the figure is based
+on and how many are awaiting review. The figure can be negative; it is shown as
+a shortfall, never hidden.
+
+The projection is computed on request and not stored. It is arithmetic on the
+user's own data and makes no recommendation.
+
+### 5.6 Net worth (`packages/core` and `db`)
 
 One balance snapshot per account per day, in the account's own currency.
 Net worth for a day is the sum of all snapshots converted to CAD at that day's
 rate. Brokerage account value comes from the provider's reported total;
 holdings are stored for display.
 
-### 5.6 Exchange rates
+### 5.7 Exchange rates
 
 Daily USD/CAD rate from the Bank of Canada's public Valet API, stored in the
 database. Every amount is stored in its original currency and converted only
 when displayed or summed. If a day's rate is missing, the most recent earlier
 rate is used.
 
-### 5.7 Web interface (`apps/web`)
+### 5.8 Web interface (`apps/web`)
 
 | Screen | Shows |
 |---|---|
-| **Home** | Total yearly and monthly committed cost; subscriptions list; bills list; review queue; alerts; net worth summary |
+| **Home** | Left to spend until the next payday, with the charges it is based on; look-ahead of upcoming charges and the lowest projected balance; alerts; then subscriptions and bills with monthly and yearly totals; review queue; net worth summary |
 | **Accounts** | Every account grouped by type, with balance, currency, last-synced time and connection health; add connection; add manual account; import a statement |
 | **Transactions** | Searchable list across accounts with Plaid's category (read-only), transfer and recurring markers |
 | **Investments** | Holdings per brokerage account: symbol, quantity, value, currency |
@@ -234,11 +286,11 @@ minor units (cents) with a three-letter currency code.
 |---|---|
 | `users` | managed by Better Auth |
 | `connections` | provider, institution name, encrypted access token, sync cursor, status, last synced, last error code and reason |
-| `accounts` | connection, name, type (chequing, savings, credit, investment, loan, asset), registered type (TFSA, RRSP, FHSA, none), currency, current balance |
+| `accounts` | connection, name, type (chequing, savings, credit, investment, loan, asset), registered type (TFSA, RRSP, FHSA, none), currency, current balance, spending-account flag |
 | `transactions` | account, date, amount, currency, raw description, normalised merchant, provider category, provider id, fingerprint, transfer pair id, recurring series id |
 | `holdings` | account, symbol, name, quantity, value, currency, as-of date |
 | `balance_snapshots` | account, date, balance, currency |
-| `recurring_series` | merchant, kind (subscription or bill), interval, current amount, currency, confidence, status, next expected date, user-set name |
+| `recurring_series` | merchant, kind (subscription, bill, income or saving), interval, current amount, currency, confidence, status, next expected date, user-set name |
 | `recurring_price_changes` | series, date, old amount, new amount |
 | `alerts` | type, series or connection, created, read |
 | `fx_rates` | date, from currency, to currency, rate |
@@ -253,6 +305,7 @@ minor units (cents) with a three-letter currency code.
 - `GET /holdings`
 - `GET /recurring`, `PATCH /recurring/:id` (confirm, dismiss, rename, switch
   kind, mark cancelled)
+- `GET /cash-flow` (left to spend, horizon, look-ahead)
 - `GET /net-worth` (history and breakdown)
 - `GET /alerts`, `PATCH /alerts/:id`
 - `POST /webhooks/plaid`, `POST /webhooks/snaptrade` (signature-verified, no
@@ -300,6 +353,10 @@ Phase 3.
   with one charge, two subscriptions from one merchant, irregular purchases
   from one merchant that must not be detected, and a cancelled series that
   charges again.
+- **Cash-flow projection:** fixed-date unit tests. Cases include a normal pay
+  cycle, no detected income (month-end horizon), a charge due on payday itself,
+  a projected shortfall, a USD charge on a CAD account, and review-queue items
+  being excluded.
 - **Transfer detector:** card payment pair, brokerage deposit pair, near-miss
   amounts and dates that must not pair.
 - **Sync engine:** tested against a fake provider. Covers incremental cursors,
@@ -315,12 +372,15 @@ No test requires a real bank account.
 ## 11. Definition of done
 
 1. The founder connects real CIBC and Questrade accounts.
-2. The home screen lists the actual subscriptions and bills with a yearly total
-   the founder recognises as correct.
-3. Net worth matches what CIBC and Questrade themselves show.
-4. Disconnecting CIBC and importing a statement for the same period creates no
+2. The home screen shows a left-to-spend figure the founder can reproduce by
+   hand from their own balances and upcoming charges, and correctly identifies
+   their next payday.
+3. It lists the actual subscriptions and bills with a yearly total the founder
+   recognises as correct.
+4. Net worth matches what CIBC and Questrade themselves show.
+5. Disconnecting CIBC and importing a statement for the same period creates no
    duplicate transactions.
-5. The unit and integration suites pass.
+6. The unit and integration suites pass.
 
 ## 12. Open items
 

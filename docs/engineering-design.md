@@ -38,7 +38,7 @@ system grows.
 
 Warren is a personal finance tracker for Canadians. It connects bank, credit
 card and brokerage accounts, and leads with one question banks answer badly:
-*what am I committed to paying?*
+*what do I have left to spend, after everything I am already committed to?*
 
 It is intended to become a product for other people, starting with Canadians
 who manage their own investments. The first user is the founder, with CIBC and
@@ -55,13 +55,14 @@ Warren copies the layout people already know from Monarch and Mint: accounts,
 transactions, net worth. Reinventing that costs effort and confuses users. The
 effort goes into three differences:
 
-1. **Subscription-first home screen** instead of a budget.
+1. **A "left to spend" home screen with no chores** instead of a budget:
+   one figure, the charges behind it, and nothing to categorise or maintain.
 2. **Canada-first**: Canadian institutions, CAD, registered accounts.
 3. **Sync that never dead-ends**: a broken connection always has a fallback.
 
 Engineering consequence: use well-known, boring technology for the 97% and
-spend the complexity budget on recurring detection, the provider layer and the
-import fallback.
+spend the complexity budget on recurring detection, the cash-flow projection
+built on it, the provider layer and the import fallback.
 
 ### 2.2 Asymmetric upside
 
@@ -71,7 +72,8 @@ avoid work that is expensive before the core is proven.
 | Decision | Capped cost | Open-ended value |
 |---|---|---|
 | Provider interface | A little structure up front | Every future institution is an add-on |
-| Own recurring detector | Pure computation | The feature that pays for the product |
+| Own recurring detector | Pure computation | The engine behind the headline figure |
+| Left-to-spend projection | A small function over detector output | A reason to open the app every week |
 | API-first server | Slightly more code than direct page queries | A mobile app without a backend rewrite |
 | Multi-currency from day one | An extra column and a rates table | Avoids rewriting every table later |
 | `user_id` on every row from day one | Trivial | Avoids the single-user-to-multi-user rewrite |
@@ -81,8 +83,8 @@ apps before the core works, billing before there are users.
 
 ### 2.3 Pure core, thin edges
 
-The logic that makes Warren valuable (detecting recurring charges, pairing
-transfers, computing net worth) is written as plain functions: data in, data
+The logic that makes Warren valuable (detecting recurring charges, projecting
+cash flow, pairing transfers, computing net worth) is written as plain functions: data in, data
 out, no database and no network. Everything that talks to the outside world
 sits at the edges. This makes the valuable part easy to test, easy to reuse on
 a phone, and immune to changes in providers.
@@ -107,6 +109,7 @@ flowchart LR
     REC[Recurring detector]
     TRF[Transfer detector]
     NW[Net worth]
+    CF[Cash-flow projection]
   end
 
   subgraph Providers["packages/providers"]
@@ -126,6 +129,7 @@ flowchart LR
   API --> AUTH
   API --> DB
   API --> SYNC
+  API --> CF
   JOBS --> SYNC
   SYNC --> P1 & P2 & P3 & P4
   SYNC --> REC & TRF & NW
@@ -146,7 +150,8 @@ flowchart LR
    duplicates and writes them to the database.
 4. The engine runs the pure core over the stored data: transfers, then
    recurring series, then a balance snapshot.
-5. Clients read results through the API.
+5. Clients read results through the API. The left-to-spend figure is computed
+   at this point from stored balances and series.
 
 The clients and the core never talk to a provider. Only the sync engine does,
 and only through the provider interface.
@@ -489,7 +494,8 @@ Plaid sells a recurring-transactions add-on. Warren does not use it:
 - It would not see imported or manually added data, so the fallback path
   would lose the headline feature.
 - It adds a per-connection fee to the core feature.
-- Detection quality is the product. It needs to be tunable and testable by
+- The left-to-spend figure is only as good as detection, so detection quality
+  is the product. It needs to be tunable and testable by
   us.
 
 ### 8.2 Transfer detection
@@ -499,7 +505,11 @@ subscription.
 
 Pairs an outflow in one of the user's accounts with an inflow in another: same
 amount, same currency, opposite sign, dates within three days. Paired rows are
-marked as transfers and excluded from recurring detection and spending.
+marked as transfers and excluded from spending. Transfers between two spending
+accounts are also excluded from recurring detection. Transfers out to a
+non-spending account, such as a regular brokerage deposit, are passed to the
+detector as possible regular savings, because money the user moves away every
+month is committed in the same way a bill is.
 
 ### 8.3 Recurring detection
 
@@ -515,7 +525,13 @@ marked as transfers and excluded from recurring detection and spending.
    matched only by name is low.
 6. **Known-merchant list.** Lets a single charge, such as a yearly renewal,
    be proposed. Always low confidence.
-7. **Classify** as a subscription (cancellable) or a bill (fixed commitment).
+7. **Classify** as a subscription (cancellable), a bill (fixed commitment),
+   income (a recurring inflow) or a saving (a recurring transfer to a
+   non-spending account).
+
+The same steps run separately over outflows, inflows and savings transfers.
+Recurring income needs two regular deposits from one source; its next expected
+date is the payday the projection works towards.
 
 High-confidence series show on the home screen at once. Low-confidence series
 go to a review queue.
@@ -538,7 +554,54 @@ When the user marks a series cancelled, the detector keeps matching new
 transactions against it. A match raises an alert. This costs almost nothing on
 top of detection and answers a question no bank does.
 
-### 8.5 Net worth
+### 8.5 Cash-flow projection
+
+The headline figure. A pure function over spending-account balances and active
+recurring series.
+
+- **Spending accounts**: chequing accounts and credit cards by default; the
+  user can change the flag per account.
+- **Spendable now** = chequing balances minus credit card balances owed.
+- **Horizon** = the next expected income date, or month-end if no income has
+  been detected.
+- **Left to spend** = spendable now minus every expected subscription, bill
+  and saving occurrence before the horizon.
+- **Look-ahead** = expected charges and income for the next 30 days with a
+  running balance, and the lowest projected point.
+
+**Why this is the headline.** Canadian surveys in 2026 put everyday cost of
+living first among money worries (64% name grocery costs as their biggest
+budget pressure; money is the top source of stress for 43%). The question
+behind that is "am I okay, and can I afford this?", which a list of
+subscriptions answers only indirectly. It is also a question people ask
+weekly, where a subscription audit happens a few times a year, so it gives a
+reason to open the app. The survey evidence is about worries, not feature
+demand; choosing this feature in response is a product judgement.
+
+**Why it is cheap.** It needs nothing the recurring detector does not already
+produce, apart from running the same detection over inflows to find paydays.
+
+**Why credit card balances are subtracted.** Most spending happens on cards,
+so a chequing balance alone overstates what is available. Netting the two
+gives the same answer whichever way the user pays.
+
+**Why only confirmed and high-confidence series count.** A headline built on
+guesses would be wrong in ways the user cannot see. The screen says how many
+charges the figure rests on and how many are awaiting review, so the user can
+judge it.
+
+**Why computed on request, not stored.** It depends on today's date and
+changes every day without any new data arriving. Storing it would create a
+value that goes stale silently.
+
+**Not advice.** The figure is arithmetic on the user's own data. Warren does
+not tell the user what to do with it.
+
+**Limit.** Irregular spending such as groceries and fuel is not projected,
+because that requires categories and history (Phase 2). The figure is "left
+after commitments", and the interface labels it that way.
+
+### 8.6 Net worth
 
 One balance snapshot per account per day, in the account's own currency. Net
 worth for a date is the sum of that day's snapshots converted to CAD.
@@ -551,7 +614,7 @@ complete history. A stored daily balance is exact for the day it was taken.
 earlier balances from transaction history is possible for bank accounts and is
 left for Phase 2.
 
-### 8.6 Money and currency
+### 8.7 Money and currency
 
 - Amounts are stored as **integers in minor units** (cents) with a currency
   code. Floating-point numbers cannot represent 0.10 exactly and produce
@@ -580,11 +643,11 @@ erDiagram
 |---|---|
 | `users` | managed by Better Auth |
 | `connections` | provider, institution, encrypted token, cursor, status, last synced, last error |
-| `accounts` | connection, name, type, registered type, currency, balance |
+| `accounts` | connection, name, type, registered type, currency, balance, spending-account flag |
 | `transactions` | account, date, amount, currency, raw description, merchant, provider category, provider id, fingerprint, transfer pair, series |
 | `holdings` | account, symbol, name, quantity, value, currency, as-of date |
 | `balance_snapshots` | account, date, balance, currency |
-| `recurring_series` | merchant, kind, interval, amount, currency, confidence, status, next expected, user-set name |
+| `recurring_series` | merchant, kind (subscription, bill, income, saving), interval, amount, currency, confidence, status, next expected, user-set name |
 | `recurring_price_changes` | series, date, old amount, new amount |
 | `alerts` | type, subject, created, read |
 | `fx_rates` | date, from, to, rate |
@@ -662,7 +725,7 @@ PostgreSQL as a second barrier.
 
 | Screen | Purpose |
 |---|---|
-| Home | Committed cost per month and year, subscriptions, bills, review queue, alerts, net worth summary |
+| Home | Left to spend until payday and what it is based on, look-ahead of upcoming charges, alerts, then subscriptions and bills with totals, review queue, net worth summary |
 | Accounts | Balances, connection health, add connection, manual account, import |
 | Transactions | Search across accounts; transfer and recurring markers |
 | Investments | Holdings per brokerage account |
@@ -702,6 +765,7 @@ document.
 
 | Layer | Approach | Why |
 |---|---|---|
+| Cash-flow projection | Unit tests with fixed dates and balances | The headline figure; must be reproducible by hand |
 | Recurring and transfer detectors | Unit tests over fixture transactions | Pure functions; the product's value; many edge cases |
 | Importers | Sample CIBC CSV and OFX files, including malformed ones | File formats are where surprises live |
 | Sync engine | Against a fake provider | Tests cursors, retries and de-duplication without a network |
@@ -773,6 +837,7 @@ Phase 3 decision, but the cost structure is fixed by this design.
 | Plaid production approval is refused or slow | Medium | Cannot pass 10 connections | Apply early in Phase 3; import-only mode keeps the product usable |
 | SnapTrade pricing is unworkable | Low to medium | Brokerage sync too costly | Direct Questrade adapter as an alternative; Plaid Investments as a third |
 | Recurring detection gives false positives | High at first | Users distrust the home screen | Review queue; fixture tests grown from every miss |
+| Left-to-spend figure is wrong or misread | Medium | The headline misleads | Count only confirmed and high-confidence series; show what the figure is based on; label it "after commitments"; payday shown so the user can correct it |
 | Merchant names vary too much to group | Medium | Missed subscriptions | Keep raw descriptions; improve rules and re-run |
 | A provider changes its API | Certain over time | One adapter breaks | Isolation in `packages/providers`; sandbox tests |
 | Canadian open banking arrives and changes the market | Medium, timing unknown | Aggregator model shifts | Provider interface absorbs a new official source as one more adapter |
@@ -784,7 +849,7 @@ Phase 3 decision, but the cost structure is fixed by this design.
 | # | Decision | Main reason |
 |---|---|---|
 | 1 | Build for Canadian self-directed investors first | A niche US-centred products serve poorly |
-| 2 | Subscription-first home screen | The original problem; the visible difference |
+| 2 | "Left to spend" home screen; subscriptions and bills one level down (replaced subscription-first on 2026-12-09) | Answers the most common money worry and is asked weekly; reuses the detector |
 | 3 | TypeScript across server, web, shared code and mobile | One set of types; one developer |
 | 4 | pnpm monorepo with `core`, `providers`, `db`, `web`, `mobile` | Enforced boundaries; shared code for mobile |
 | 5 | Next.js for pages and API in one deployable | Least operational work |
@@ -808,6 +873,10 @@ Phase 3 decision, but the cost structure is fixed by this design.
 | 23 | Expo for mobile, in Phase 3 | Shared code; no Mac needed; Android included |
 | 24 | Local development first, deploy after Phase 1 | No hosting risk or cost before the product is proven |
 | 25 | Product name Warren, repo BunnyBank | "Bank" is restricted in Canadian business names |
+| 26 | Detect recurring income and regular savings with the same detector | Gives the payday horizon and a complete view of commitments at little cost |
+| 27 | Net credit card balances against chequing for "spendable now" | Same answer however the user pays |
+| 28 | Projection computed on request from confirmed and high-confidence series only | Never stale; never built on guesses |
+| 29 | No feature may require the user to categorise or maintain data | Upkeep is the commonly reported reason people abandon trackers |
 
 ## Sources checked on 2026-12-09
 
@@ -816,6 +885,8 @@ Phase 3 decision, but the cost structure is fixed by this design.
 - Plaid pricing, US and Canada: https://plaid.com/pricing
 - Plaid Transactions API: https://plaid.com/docs/api/products/transactions/
 - SnapTrade Questrade integration: https://snaptrade.com/brokerage-integrations/questrade-api
+- FP Canada Financial Stress Index coverage: https://www.wealthprofessional.ca/news/industry-news/money-still-remains-as-the-top-stressor-for-most-canadians-report/391818
+- Nanos survey on top financial concerns: https://www.bnnbloomberg.ca/business/economics/2025/12/10/grocery-prices-remain-top-financial-concern-for-canadians-nanos-survey/
 
 Library choices (Better Auth, Drizzle, pg-boss, Expo) reflect their documented
 capabilities as understood at the time of writing; versions are pinned and
