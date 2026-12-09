@@ -6,7 +6,7 @@ Status: awaiting review
 This document records how Warren is built and why. Each decision lists what was
 chosen, the reasoning, and the alternatives that were turned down. The feature
 scope for the first phase lives in
-[the Phase 1 spec](superpowers/specs/2026-12-09-warren-phase-1-design.md); this
+[the Phase 1 spec](specs/2026-12-09-warren-phase-1-design.md); this
 document covers the engineering behind it and is meant to stay current as the
 system grows.
 
