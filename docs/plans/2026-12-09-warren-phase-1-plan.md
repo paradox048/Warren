@@ -6,7 +6,7 @@ Background: [engineering design](../engineering-design.md)
 
 ## How to read this plan
 
-Work is split into ten milestones. Each ends in something that runs and is
+Work is split into eleven milestones, M0 to M10. Each ends in something that runs and is
 committed. Within a milestone, tasks are in build order, and every task that
 contains logic is written test-first: write the failing test, make it pass,
 commit.
@@ -143,7 +143,8 @@ Files under `packages/core/src/`:
    *Tests:* a fixture table of at least 40 raw Canadian-style descriptions and
    their expected normalised names (processor prefixes, store numbers, city and
    province suffixes, reference numbers).
-6. `fingerprint.ts`: `fingerprint(accountId, date, amount, description)`.
+6. ~~`fingerprint.ts`~~ dropped; see "Changes after independent review".
+   Originally: `fingerprint(accountId, date, amount, description)`.
    *Tests:* stable across whitespace and case; differs on amount or date.
 
 **Done when:** all tests pass and `core` has no dependency other than Zod.
@@ -446,3 +447,31 @@ Rules for the public repository:
   fixtures, screenshots or commit messages.
 - Commit history stays readable: one commit per task, each stating what now
   works.
+
+---
+
+## Changes after independent review (2026-12-10)
+
+An independent review of the spec, design and plan found gaps. The rules are
+settled in spec section 13. Their effect on this plan:
+
+| Milestone | Change |
+|---|---|
+| M1 | Task 6 (`fingerprint.ts`) is dropped. The model gains transaction `source`, series `direction`, `confirmed` and amount kind, and the sign conventions of spec 13.1. |
+| M2 | Thresholds, clustering, price-change rule and series identity follow spec 13.6 and 13.7. The known-merchant list carries a default interval and includes saving destinations. Fixtures are exported from `core` so the database seed can reuse them. |
+| M3 | Boundary rules follow spec 13.8. The "USD charge on a CAD account" test becomes "a series on a USD account, converted at the latest rate". |
+| M4 | Sign-in tables are created here, not in M6. Schema follows spec 13.10. De-duplication follows spec 13.3, with a test where the synced and imported descriptions and dates differ. |
+| M5 | The import adapter exposes `parse(bytes)`; import takes a balance and as-of date (spec 13.4). Disconnect keeps data (13.5). Failure handling follows 13.9. Jobs run from a separate `pnpm worker` entry point with a catch-up sync on start (13.12). |
+| M6 | Route additions from spec 13.11. A bearer-token test proves the API works without cookies. |
+| M7 | The end-to-end journey uses statement import, which needs no provider keys. |
+
+Additional steps that need the founder:
+
+| When | Action |
+|---|---|
+| As early as possible | Request Plaid trial access and prove one real CIBC link. It is the largest external risk and should not wait for M10. |
+| Before relying on CIBC import | Export one real CIBC CSV and confirm its column layout matches the parser (do not commit the file). |
+| M6 | Create their own user with `pnpm user:create`. |
+| M7 | Approve or change the interface design. |
+| M8 | Set the redirect and webhook addresses in the Plaid dashboard. |
+| M9 | Confirm whether SnapTrade offers a test brokerage; if not, link a real one. |

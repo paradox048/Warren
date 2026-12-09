@@ -1,12 +1,12 @@
 # Warren: Phase 1 design
 
 Date: 2026-12-09
-Status: awaiting review
+Status: approved 2026-12-09; clarified 2026-12-10 (section 13 is authoritative where it differs)
 
 Warren is a personal finance tracker for Canadians. It pulls bank, card and
 brokerage accounts into one place and leads with one figure: what the user has
 left to spend before their next payday, after everything they are already
-committed to paying. The repository is named BunnyBank; the product
+committed to paying. The repository and the product
 is named Warren. ("Bank" in a Canadian business name is restricted to actual
 banks, so it is not used in the product name.)
 
@@ -336,7 +336,7 @@ A failed sync never deletes existing data.
 - Provider access tokens are encrypted at rest (AES-256-GCM) with a key held in
   an environment variable.
 - Secrets live in `.env`, which is git-ignored. `.env.example` lists the
-  variable names only.
+  variable names, with values only for non-secret local defaults.
 - Imported statement files are parsed and discarded, not stored.
 - Every query is scoped by `user_id`; tests assert one user cannot read
   another's data.
@@ -390,3 +390,199 @@ These do not block Phase 1.
 - Plaid's per-connection price in Canada is shown only during the production
   application.
 - The public product name needs a domain, app-store and trademark check.
+
+## 13. Clarifications
+
+Adopted on 2026-12-10 after an independent review of this spec, the engineering
+design and the plan. **Where this section and an earlier section disagree, this
+section is authoritative.**
+
+### 13.1 Signs
+
+- A transaction amount is **negative when money leaves the account** and
+  positive when it enters.
+- A balance is positive for an asset and **negative for a liability**: a credit
+  card with $400 owing has a balance of -400.
+- Provider adapters convert to this convention. "Spendable now" and net worth
+  are then plain signed sums.
+- The balance used is the posted balance (Plaid's `current`).
+
+### 13.2 Pending transactions
+
+Phase 1 stores **posted transactions only**. Pending ones are ignored until they
+post. Known limit: a card charge that is still pending is not yet reflected in
+the figures.
+
+### 13.3 De-duplication (replaces the fingerprint rule in 5.2)
+
+Each transaction records its `source` (`plaid`, `snaptrade`, `import`,
+`manual`). For each incoming row, in date order:
+
+1. **Same provider id** already on a row in that account: the same transaction.
+   Update the row in place.
+2. **Cross-source match.** Otherwise, if exactly one side has a provider id
+   (a synced row against an imported one), look for an existing row in the same
+   account with the same signed amount and currency, dated within three days,
+   not already matched in this batch. Nearest date wins. If found, it is the
+   same transaction: no new row, and a provider id on the incoming row is
+   recorded on the existing one.
+3. **Import against import.** If neither side has a provider id, match on the
+   same account, the same date and the same signed amount, one-to-one. A file
+   with two identical same-day charges against one stored row adds one.
+4. Otherwise insert.
+
+Descriptions are never used for matching, because the same transaction is
+worded differently by Plaid and by a bank statement.
+
+Known limit: rule 2 can treat a genuine second charge of the same amount within
+three days as a duplicate when the two arrive from different sources and only
+one of them is already stored.
+
+### 13.4 Import
+
+- A file can be imported into **any existing account**, including one whose
+  connection is broken or disconnected, or into a new account created for it.
+- The import adapter exposes `parse(bytes)` and returns rows. The upload route
+  writes them through the same pipeline as a sync, in the request, then runs
+  detection. Files are never queued or stored.
+- **Balance.** Statement files often carry no balance. The import form takes a
+  current balance and an as-of date, prefilled from an OFX `LEDGERBAL` when
+  present. Accounts store `balance` and `balance_as_of`. For an account without
+  a healthy connection, rows dated after `balance_as_of` adjust the balance and
+  move the date forward. A snapshot is written on import and on manual edit.
+  For an account with a healthy connection the provider's balance always wins.
+
+### 13.5 Disconnecting
+
+`DELETE /connections/:id` revokes and deletes the provider token and sets the
+connection to `disconnected`. Accounts, transactions and snapshots are kept so
+that history survives and statements can still be imported. Adding
+`?purge=true` also deletes the connection's accounts and everything under them.
+
+Connection statuses: `healthy`, `degraded`, `needs_reconnect`, `disconnected`.
+
+### 13.6 Transfer pairing (tightens 5.3)
+
+- The outflow must be in an account that is not a credit card or loan.
+- Same currency, exactly opposite amounts, dates within three days.
+- Pairing is one-to-one. The nearest date wins; ties go to the earliest.
+- Cross-currency transfers are not paired. Known limit.
+
+### 13.7 Recurring detection (tightens 5.4)
+
+**Inputs.**
+- *Outflow series*: non-transfer outflows on any account, grouped by merchant
+  and account.
+- *Income*: non-transfer inflows on spending accounts that are not credit
+  cards. Refunds and card-payment credits therefore cannot become income.
+- *Savings*: transfers paired from a spending account to a non-spending
+  account, and unpaired outflows to a merchant the known list marks as a
+  saving destination (for example a brokerage). A transfer paired into a loan
+  account is a bill.
+
+**Intervals and tolerances.** Weekly ±1 day, two-weekly ±2, monthly ±4,
+quarterly ±7, yearly ±10. One skipped occurrence is allowed within a series.
+Minimum charges: three for weekly, two-weekly and monthly; two for quarterly
+and yearly.
+
+**Amounts.**
+- If the dates of a merchant group fit one interval, it is one series. Its
+  amounts are *fixed* when all are within 15% of the median, otherwise
+  *variable* (a utility bill), which makes it low confidence.
+- If the dates do not fit one interval, the group is split into amount
+  clusters (within 15% of the cluster median) and each is fitted separately.
+  This is how two subscriptions at one merchant become two series.
+- The expected amount is the last charge. The next expected date is the last
+  date plus the interval.
+
+**Price change.** Recorded when the latest charge differs from the median of
+the previous three (or fewer) by more than 3% and by more than twice the spread
+of those previous charges. The second condition stops exchange-rate movement on
+a foreign-currency subscription from raising an alert every month.
+
+**Confidence.** High: fixed amounts, at least the minimum charges, no skipped
+occurrence. Low: variable amounts, a skipped occurrence, a single charge
+matched by the known list, or income seen only twice.
+
+**Known-merchant list.** Each entry has a kind and a default interval, used
+when only one charge has been seen.
+
+**State.** A series has `status` (`active`, `cancelled`, `dismissed`, `ended`)
+and a separate `confirmed` flag set by the user. It also stores its account and
+its `direction` (`outflow`, `income`, `saving`). The review queue is every
+active, low-confidence, unconfirmed series. The user can switch a series among
+subscription, bill and saving.
+
+**Identity across re-runs.** A detected series is matched to a stored one by
+account, merchant, direction and interval, and by nearest amount when several
+share those. User decisions stay on the stored row.
+
+**Ended.** A series is `ended` once two consecutive expected dates have passed
+by more than the tolerance without a charge.
+
+### 13.8 Projection boundaries (tightens 5.5)
+
+- A series is **counted** when it is active, is high confidence or confirmed,
+  and belongs to a spending account.
+- **Occurrences.** Expected dates are the last charge date plus whole
+  intervals. An expected date that has passed by more than the tolerance
+  without a charge is treated as missed and skipped. One that has passed but is
+  still within tolerance is **overdue**: it is still committed, and is shown at
+  today's date.
+- **Committed** is every occurrence of a counted subscription, bill or saving
+  that is overdue, or expected on or after today and **before** the horizon.
+  The horizon day itself is excluded: a charge due on payday is paid from the
+  new pay.
+- **Horizon.** Take the counted income series with the largest amount. If its
+  next expected date is after today, that is the horizon. If it is today or
+  overdue within tolerance (pay is due but has not posted), the horizon is
+  tomorrow. Past the tolerance, roll forward by whole intervals. With no
+  counted income, the horizon is the first day of next month.
+- **Look-ahead.** Thirty days starting today. It contains every committed
+  occurrence and every expected deposit from any counted income series, in date
+  order, with a running balance that starts at spendable now. The lowest point
+  and its date are reported.
+- **Shortfall alert** when the running balance is below zero at any point
+  before the horizon.
+- Amounts in another currency are converted at the latest available rate.
+
+### 13.9 Failures (tightens 8)
+
+A temporary failure sets `degraded`. After three in a row the connection stays
+`degraded` and an alert offers a statement import. `needs_reconnect` is used
+only for login or authorisation errors. A successful sync resets the count.
+
+### 13.10 Data model additions (extends 6)
+
+| Table | Change |
+|---|---|
+| `users` and related sign-in tables | Created with the rest of the schema (plan M4), because every table refers to a user |
+| `connections` | add provider item id (for webhook lookup), consecutive failure count |
+| `provider_users` | new: user, provider, the provider's id for that user, encrypted secret. SnapTrade needs this before any connection exists |
+| `accounts` | add provider account id, `balance_as_of` |
+| `transactions` | remove fingerprint; add `source` |
+| `recurring_series` | add account, `direction`, `confirmed`, amount kind (fixed or variable) |
+| `alerts` | add `dedupe_key` (one alert per event) and `resolved_at` |
+
+### 13.11 API additions (extends 7)
+
+- `GET /transactions` accepts `seriesId`.
+- `POST /connections/begin` accepts a `connectionId` to reconnect.
+- `DELETE /connections/:id` accepts `purge=true`.
+- `POST /accounts/:id/import` accepts `balance` and `balanceAsOf`.
+
+### 13.12 Background worker
+
+Jobs run in a separate process started with `pnpm worker`, not inside the web
+server. On start it syncs any connection not synced in the last 24 hours,
+because a development machine is not always on.
+
+### 13.13 Order after a sync write
+
+Transfers, then recurring detection and reconciliation, then the balance
+snapshot, then alerts (recurring, shortfall, connection).
+
+### 13.14 Definition of done, exchange rates
+
+Net worth must match the institutions exactly for CAD accounts and within 1%
+for USD accounts, the difference being the exchange rate each side used.

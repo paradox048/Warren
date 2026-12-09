@@ -42,7 +42,7 @@ card and brokerage accounts, and leads with one question banks answer badly:
 
 It is intended to become a product for other people, starting with Canadians
 who manage their own investments. The first user is the founder, with CIBC and
-Questrade accounts. The repository is named BunnyBank; the product is named
+Questrade accounts. The repository and the product are both named
 Warren.
 
 ## 2. Principles that drive the design
@@ -455,6 +455,9 @@ The same real-world transaction can arrive twice: from a re-run sync, or from
 both a sync and an imported statement.
 
 - Each transaction stores the provider's id when one exists.
+- *Superseded on 2026-12-10: fingerprints were replaced by source-aware
+  matching, described in spec section 13.3 and decision 30 below. The original
+  rule is kept here for the record.*
 - Each also stores a **fingerprint**: a hash of account, date, amount and
   normalised description.
 - An incoming row is skipped if its provider id or its fingerprint already
@@ -872,11 +875,20 @@ Phase 3 decision, but the cost structure is fixed by this design.
 | 22 | Daily sync plus webhooks and manual refresh | Matches how banks post data |
 | 23 | Expo for mobile, in Phase 3 | Shared code; no Mac needed; Android included |
 | 24 | Local development first, deploy after Phase 1 | No hosting risk or cost before the product is proven |
-| 25 | Product name Warren, repo BunnyBank | "Bank" is restricted in Canadian business names |
+| 25 | Product and repo named Warren (the repo began as BunnyBank) | "Bank" is restricted in Canadian business names |
 | 26 | Detect recurring income and regular savings with the same detector | Gives the payday horizon and a complete view of commitments at little cost |
 | 27 | Net credit card balances against chequing for "spendable now" | Same answer however the user pays |
 | 28 | Projection computed on request from confirmed and high-confidence series only | Never stale; never built on guesses |
 | 29 | No feature may require the user to categorise or maintain data | Upkeep is the commonly reported reason people abandon trackers |
+| 30 | De-duplicate by provider id, then by amount and date across sources, never by description (replaces fingerprints) | Plaid and a bank statement word the same transaction differently, so a description hash would let import-after-sync duplicate |
+| 31 | Outflows negative, liabilities negative, adapters normalise | One convention makes spendable-now and net worth plain sums |
+| 32 | Posted transactions only in Phase 1 | Pending charges change or vanish when they post and would orphan series links |
+| 33 | Disconnecting keeps accounts and history unless purge is requested | The import fallback needs somewhere to land |
+| 34 | Income only from non-transfer inflows on non-credit spending accounts | Refunds and card payments must not be mistaken for pay |
+| 35 | A charge due on payday is not committed; an overdue charge still is | Avoids both double counting and dropping late charges |
+| 36 | Price change needs more than 3% and more than twice the prior spread | Exchange-rate wobble on foreign subscriptions is not a price rise |
+| 37 | Background jobs run in a separate worker process with catch-up on start | A development machine is not always on; Next.js is not a job runner |
+| 38 | TypeScript pinned to 6.0.x rather than 7 | The lint tooling supports TypeScript below 6.1 only |
 
 ## Sources checked on 2026-12-09
 
