@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, test } from "vitest";
 import type { Account, Transaction } from "../model";
 import { account, repeat, resetIds, tx } from "../testing/builders";
 import { detectTransfers } from "../transfers";
-import { detectRecurring } from "./detect";
+import { detectRecurring, findPriceChanges } from "./detect";
 
 beforeEach(resetIds);
 
@@ -702,5 +702,22 @@ describe("the first charge at a new price", () => {
     expect(found[0]?.priceChanges).toEqual([
       { date: "2026-12-09", oldAmount: 1199, newAmount: 1499 },
     ]);
+  });
+});
+
+describe("findPriceChanges, the rule shared with every client", () => {
+  const monthly = (sizes: number[]) =>
+    sizes.map((size, i) => ({ date: `2026-${String(i + 1).padStart(2, "0")}-05`, amount: -size }));
+
+  test("a rise on a steady charge is one change, from the old price to the new", () => {
+    expect(findPriceChanges(monthly([1699, 1699, 1699, 1899, 1899]))).toEqual([
+      { date: "2026-04-05", oldAmount: 1699, newAmount: 1899 },
+    ]);
+  });
+
+  test("drift within the tolerance, or a charge that moves every time, is no change", () => {
+    expect(findPriceChanges(monthly([2741, 2763, 2718, 2755, 2749, 2760]))).toEqual([]);
+    expect(findPriceChanges(monthly([8000, 8600, 7900, 8500, 7800, 8700]))).toEqual([]);
+    expect(findPriceChanges([])).toEqual([]);
   });
 });

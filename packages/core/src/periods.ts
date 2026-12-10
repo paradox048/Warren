@@ -62,12 +62,12 @@ interface Prepared {
 
 /**
  * The days every spending account's history covers (spec 14.4). An account's history
- * runs from its first transaction to its last. For an account fed by a connection it
- * runs on to the date of its balance when that is later: the provider looked at the
- * account then and had nothing new. A balance typed in by hand, or read from a
- * statement, says nothing about which transactions Warren holds, so for an account
- * with no connection the last transaction is as far as it goes. An account with no
- * transactions covers nothing.
+ * runs from its first transaction to its last, and on to `historyThrough` when that is
+ * later: a sync looked at the account that day, or a statement imported into it ran to
+ * that day, and there was nothing newer. Where the history came from makes no
+ * difference. The date of the balance plays no part: a balance can be typed in by hand,
+ * on a connected account too, and says nothing about which transactions Warren holds.
+ * A date after today is read as today. An account with no transactions covers nothing.
  */
 function coverage(
   accounts: readonly Account[],
@@ -90,12 +90,9 @@ function coverage(
     if (!account.isSpending) continue;
     const span = spans.get(account.id);
     if (span === undefined) return null;
-    const last =
-      account.connectionId !== null &&
-      account.balanceAsOf !== null &&
-      account.balanceAsOf > span.last
-        ? account.balanceAsOf
-        : span.last;
+    const known = account.historyThrough ?? null;
+    const complete = known !== null && known > today ? today : known;
+    const last = complete !== null && complete > span.last ? complete : span.last;
     if (from === null || span.first > from) from = span.first;
     if (through === null || last < through) through = last;
   }

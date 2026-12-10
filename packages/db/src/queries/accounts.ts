@@ -4,7 +4,7 @@ import {
   type AccountType,
   type RegisteredType,
 } from "@warren/core";
-import { and, asc, eq, isNotNull, isNull } from "drizzle-orm";
+import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { Executor } from "../client";
 import { accounts, transactions } from "../schema";
 import { toAccount } from "./rows";
@@ -40,6 +40,8 @@ export interface NewAccount {
   readonly currency: string;
   readonly balance?: number;
   readonly balanceAsOf?: string | null;
+  /** Only where the account is created from history known to be complete through that day. */
+  readonly historyThrough?: string | null;
   readonly isSpending?: boolean;
 }
 
@@ -60,12 +62,17 @@ export async function createAccount(
       currency: input.currency,
       balance: input.balance ?? 0,
       balanceAsOf: input.balanceAsOf ?? null,
+      historyThrough: input.historyThrough ?? null,
       isSpending: input.isSpending ?? DEFAULT_SPENDING_TYPES.includes(input.type),
     })
     .returning();
   return toAccount(row as NonNullable<typeof row>);
 }
 
+/**
+ * What an edit may change. `historyThrough` is deliberately not here: editing a balance
+ * says nothing about transactions. It moves only through `advanceHistoryThrough`.
+ */
 export type AccountPatch = Partial<
   Pick<Account, "name" | "type" | "registeredType" | "balance" | "balanceAsOf" | "isSpending">
 >;
@@ -83,6 +90,23 @@ export async function updateAccount(
     .where(and(eq(accounts.userId, userId), eq(accounts.id, id)))
     .returning();
   return row ? toAccount(row) : null;
+}
+
+/**
+ * Records that the account's transactions are held in full through `date`: a sync looked
+ * at it that day, or a statement imported into it ran to that day. The date only ever
+ * moves forward; an earlier one changes nothing. The caller keeps it from passing today.
+ */
+export async function advanceHistoryThrough(
+  db: Executor,
+  userId: string,
+  id: string,
+  date: string,
+): Promise<void> {
+  await db
+    .update(accounts)
+    .set({ historyThrough: sql`greatest(${accounts.historyThrough}, ${date}::date)` })
+    .where(and(eq(accounts.userId, userId), eq(accounts.id, id)));
 }
 
 /** Names compared without regard to case or spacing. */

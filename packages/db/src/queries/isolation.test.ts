@@ -7,6 +7,7 @@ import type { Tx } from "../client";
 import { recurringSeries } from "../schema";
 import { createTestUser, withRollback } from "../testing/harness";
 import {
+  advanceHistoryThrough,
   createAccount,
   deleteAccount,
   getAccount,
@@ -169,10 +170,12 @@ describe("writing as another user changes nothing", () => {
       expect(
         await updateAccount(tx, w.mallory, w.account.id, { name: "Mine now", balance: 0 }),
       ).toBeNull();
+      await advanceHistoryThrough(tx, w.mallory, w.account.id, "2026-12-09");
       expect(await deleteAccount(tx, w.mallory, w.account.id)).toBe(false);
       expect(await getAccount(tx, w.alice, w.account.id)).toMatchObject({
         name: "Chequing",
         balance: 100000,
+        historyThrough: null,
       });
     }));
 

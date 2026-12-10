@@ -69,7 +69,17 @@ export const accountSchema = z.object({
   /** Day-to-day money moves through this account; it counts towards "left to spend". */
   isSpending: z.boolean(),
 });
-export type Account = z.infer<typeof accountSchema>;
+export type Account = z.infer<typeof accountSchema> & {
+  /**
+   * The last day through which Warren holds this account's transactions in full: the day
+   * of its last successful sync, or the end of the latest statement imported into it.
+   * Null or absent when neither has happened. A balance typed in by hand never sets it.
+   *
+   * Kept on the server: it is not part of `accountSchema`, so API responses, which are
+   * parsed through that schema, do not carry it.
+   */
+  readonly historyThrough?: string | null;
+};
 
 export const transactionSchema = z.object({
   id: idSchema,

@@ -3,7 +3,29 @@
  * be tested: whatever the signs of the balances, the terms shown add up to spare.
  */
 import { daysBetween, LIABILITY_TYPES, type CashFlowResponse } from "@warren/core";
-import { list, money, plural, relativeDay, spareUntil } from "./format";
+import {
+  balanceLabel,
+  HOME_CURRENCY,
+  list,
+  money,
+  plural,
+  relativeDay,
+  spareUntil,
+} from "./format";
+
+/** One account behind a collapsed total: what the total opens to show (spec 14.3). */
+export interface AccountLine {
+  readonly id: string;
+  readonly name: string;
+  /** The balance, written without a sign when a word says which way it goes. */
+  readonly amount: string;
+  /** "owed", "in credit", "overdrawn", or null when the figure needs no word. */
+  readonly note: string | null;
+  /** "as of today", "as of November 18", or that there is no date. */
+  readonly asOf: string;
+  /** What this account adds to the total, in cents. */
+  readonly value: number;
+}
 
 export interface Term {
   /** Written in front of the amount. The first term has none unless it is taken away. */
@@ -14,12 +36,19 @@ export interface Term {
   /** What this term adds to the result, in cents. For "=", the result itself. */
   readonly value: number;
   readonly tone?: "accent" | "income" | "shortfall";
+  /** Set on a total that stands for several accounts: each of them, adding up to `value`. */
+  readonly accounts?: readonly AccountLine[];
 }
 
 /** More account terms than this collapse into one total (spec 14.3). */
 export const MAX_ACCOUNT_TERMS = 3;
+/** More expected deposits than this collapse into one total. */
+export const MAX_INCOME_TERMS = 3;
 
-/** The terms of the sum under the headline: what you have, less what is spoken for, is spare. */
+/**
+ * The terms of the sum under the headline: what you have, less what is spoken for, plus
+ * any other income expected before the horizon, less what is set aside, is spare.
+ */
 export function sumTerms({ projection, accounts }: CashFlowResponse): Term[] {
   const terms: Term[] = [];
   const isStale = (asOf: string | null): asOf is string =>
@@ -38,12 +67,27 @@ export function sumTerms({ projection, accounts }: CashFlowResponse): Term[] {
       .map((a) => a.balanceAsOf)
       .filter(isStale)
       .sort()[0];
-    terms.push(
-      signed(
+    terms.push({
+      ...signed(
         projection.spendableNow,
         `across ${plural(accounts.length, "account")}${oldest ? `, oldest balance as of ${asOf(oldest)}` : ""}`,
       ),
-    );
+      // Money you have first, then what you owe.
+      accounts: [...accounts]
+        .sort((a, b) => b.balance - a.balance)
+        .map((account) => ({
+          id: account.id,
+          name: account.name,
+          ...balanceLabel(
+            account.balance,
+            HOME_CURRENCY,
+            LIABILITY_TYPES.includes(account.type) ? "liability" : "cash",
+          ),
+          asOf:
+            account.balanceAsOf === null ? "no balance date" : `as of ${asOf(account.balanceAsOf)}`,
+          value: account.balance,
+        })),
+    });
   } else {
     // Money you have first, then what you owe.
     for (const account of [...accounts].sort((a, b) => b.balance - a.balance)) {
@@ -82,6 +126,26 @@ export function sumTerms({ projection, accounts }: CashFlowResponse): Term[] {
             ? `spoken for: ${list(committed.map((c) => c.label))}`
             : `spoken for: ${plural(committed.length, "charge")}`,
   });
+  // Deposits other than the main pay that are expected before the horizon. The server
+  // lists only those still to come; one that is due and has not arrived is not counted.
+  const expected = projection.expectedIncome;
+  if (expected.length > MAX_INCOME_TERMS) {
+    terms.push({
+      sign: "+",
+      amount: money(projection.expectedIncomeTotal),
+      value: projection.expectedIncomeTotal,
+      note: `expected from ${plural(expected.length, "deposit")}`,
+    });
+  } else {
+    for (const deposit of expected) {
+      terms.push({
+        sign: "+",
+        amount: money(deposit.amount),
+        value: deposit.amount,
+        note: `expected from ${deposit.label}, ${relativeDay(deposit.date, projection.today)}`,
+      });
+    }
+  }
   if (projection.setAside > 0) {
     terms.push({
       sign: "−",

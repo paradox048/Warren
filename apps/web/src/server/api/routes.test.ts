@@ -701,6 +701,32 @@ describe("recurring", () => {
   );
 
   test(
+    "the total is counted subscriptions and bills, never saving or income",
+    apiTest(async (t) => {
+      type Row = { id: string; kind: string; counted: boolean; monthlyAmount: number };
+      const takes = (rows: Row[]) =>
+        rows
+          .filter((s) => s.counted && (s.kind === "subscription" || s.kind === "bill"))
+          .reduce((sum, s) => sum + s.monthlyAmount, 0);
+      const before = (await t.call(recurringRoute.GET, "GET", "/recurring")).body;
+      const rows = before.series as Row[];
+      // The demo household's charges are all in Canadian dollars, so the rows add up.
+      expect(before.totals.monthly).toBe(takes(rows));
+      expect(rows.some((s) => s.counted && s.kind === "income")).toBe(true);
+
+      // A charge the user calls saving leaves the total, though it is still an outflow.
+      const charge = rows.find((s) => s.counted && s.kind === "subscription") as Row;
+      await t.call(seriesRoute.PATCH, "PATCH", `/recurring/${charge.id}`, {
+        params: { id: charge.id },
+        json: { kind: "saving" },
+      });
+      const after = (await t.call(recurringRoute.GET, "GET", "/recurring")).body;
+      expect(after.totals.monthly).toBe(before.totals.monthly - charge.monthlyAmount);
+      expect(after.totals.monthly).toBe(takes(after.series));
+    }, demo),
+  );
+
+  test(
     "validation and isolation",
     apiTest(async (t) => {
       const series = await listSeries(t.db, t.alice);
@@ -766,6 +792,14 @@ describe("cash flow, set aside, what-if and kept", () => {
         0,
       );
       expect(balances).toBe(body.projection.spendableNow);
+      // One regular income here, so nothing else is expected before payday.
+      expect(body.projection).toMatchObject({ expectedIncome: [], expectedIncomeTotal: 0 });
+      expect(
+        balances -
+          body.projection.committedTotal +
+          body.projection.expectedIncomeTotal -
+          body.projection.setAside,
+      ).toBe(body.projection.spare);
       expect(body.accounts.map((a: { type: string }) => a.type).sort()).toEqual([
         "chequing",
         "credit",
@@ -866,8 +900,13 @@ describe("cash flow, set aside, what-if and kept", () => {
       expect(body.periods).toHaveLength(6);
       for (const period of body.periods) expect(period.kept).toBe(period.moneyIn - period.moneyOut);
       expect(body.periods.at(-1)).toMatchObject({ start: "2026-11-13", end: "2026-11-27" });
+      // The newest period ends on the latest pay, so it is the one that has just ended.
+      expect(body.newestIsLatest).toBe(true);
       t.signInAs(t.mallory);
-      expect((await t.call(keptRoute.GET, "GET", "/kept")).body.periods).toEqual([]);
+      expect((await t.call(keptRoute.GET, "GET", "/kept")).body).toMatchObject({
+        periods: [],
+        newestIsLatest: false,
+      });
       expect(
         (await t.call(cashFlowRoute.GET, "GET", "/cash-flow")).body.projection.headline.state,
       ).toBe("no_accounts");

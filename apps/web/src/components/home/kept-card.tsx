@@ -18,7 +18,6 @@ export function KeptCard() {
   const queryClient = useQueryClient();
   const kept = useQuery({ queryKey: keys.kept, queryFn: api.kept.get });
   const setAsides = useQuery({ queryKey: keys.setAsides, queryFn: api.setAsides.list });
-  const recurring = useQuery({ queryKey: keys.recurring, queryFn: api.recurring.list });
   // Run whether the change worked or not: a request can take effect on the server and
   // still fail here, and the figures must show what the server now holds.
   const refresh = () =>
@@ -46,13 +45,8 @@ export function KeptCard() {
   const last = periods.at(-1);
   // With no regular income there are no pay periods, and nothing to show.
   if (!last) return null;
-  // Whether this is the last period is not known until the regular deposits are.
-  if (recurring.isPending) return null;
-  // A period ends the day the next pay arrives, so the period that has just ended is the
-  // one ending on the most recent pay. Anything else is an older period.
-  const latest = (recurring.data?.series ?? []).some(
-    (s) => s.kind === "income" && s.counted && s.lastDate === last.end,
-  );
+  // The server says whether this is the pay period that has just ended or an older one.
+  const latest = kept.data?.newestIsLatest ?? false;
   const when = latest
     ? "last pay period"
     : `from ${longDate(last.start)} to ${longDate(addDays(last.end, -1))}`;
@@ -82,8 +76,8 @@ export function KeptCard() {
       </p>
       {latest ? null : (
         <p className="m-0 text-muted">
-          Later pay periods are not shown. At least one day-to-day account has no transactions that
-          recent.
+          Later pay periods are not shown. At least one day-to-day account is not up to date that
+          far. Sync it, or import a newer statement.
         </p>
       )}
 

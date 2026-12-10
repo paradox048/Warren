@@ -157,6 +157,12 @@ export const accounts = pgTable(
     /** Negative for a liability. */
     balance: money("balance").notNull().default(0),
     balanceAsOf: day("balance_as_of"),
+    /**
+     * The last day through which the account's transactions are held in full: the day of
+     * its last successful sync or the end of the latest imported statement. Only ever
+     * moved forward, and never by a balance typed in by hand.
+     */
+    historyThrough: day("history_through"),
     isSpending: boolean("is_spending").notNull(),
     createdAt: createdAt(),
   },

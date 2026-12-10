@@ -3,6 +3,7 @@ import type { ReconcileResult } from "@warren/core";
 import type { Tx } from "../client";
 import { createTestUser, withRollback } from "../testing/harness";
 import {
+  advanceHistoryThrough,
   createAccount,
   getAccount,
   listAccounts,
@@ -105,6 +106,61 @@ describe("accounts", () => {
         isSpending: true,
       });
       expect(await listAccounts(tx, userId)).toHaveLength(1);
+    }));
+
+  test("the day history is known through only moves forward, and not by editing a balance", () =>
+    withRollback(async (tx) => {
+      const userId = await createTestUser(tx);
+      const account = await createAccount(tx, userId, {
+        name: "Visa",
+        type: "credit",
+        currency: "CAD",
+        balance: -5000,
+        balanceAsOf: "2026-12-09",
+      });
+      expect(account.historyThrough).toBeNull();
+
+      await advanceHistoryThrough(tx, userId, account.id, "2026-11-30");
+      expect(await getAccount(tx, userId, account.id)).toMatchObject({
+        historyThrough: "2026-11-30",
+      });
+      await advanceHistoryThrough(tx, userId, account.id, "2026-10-31");
+      expect(await getAccount(tx, userId, account.id)).toMatchObject({
+        historyThrough: "2026-11-30",
+      });
+      await advanceHistoryThrough(tx, userId, account.id, "2026-12-05");
+
+      // A balance typed in, on its own account or one a connection feeds, leaves it alone.
+      const edited = await updateAccount(tx, userId, account.id, {
+        balance: -7500,
+        balanceAsOf: "2026-12-09",
+      });
+      expect(edited).toMatchObject({ balanceAsOf: "2026-12-09", historyThrough: "2026-12-05" });
+    }));
+
+  test("a provider refresh leaves the day history is known through to the sync that sets it", () =>
+    withRollback(async (tx) => {
+      const userId = await createTestUser(tx);
+      const connection = await createConnection(tx, userId, {
+        provider: "plaid",
+        institution: "Example Bank",
+      });
+      const input = {
+        providerAccountId: "a1",
+        name: "Chequing",
+        type: "chequing" as const,
+        currency: "CAD",
+        balance: 50000,
+        balanceAsOf: "2026-12-09",
+      };
+      const first = await upsertProviderAccount(tx, userId, connection.id, input);
+      expect(first.historyThrough).toBeNull();
+      await advanceHistoryThrough(tx, userId, first.id, "2026-12-09");
+      const second = await upsertProviderAccount(tx, userId, connection.id, {
+        ...input,
+        balanceAsOf: "2026-12-01",
+      });
+      expect(second).toMatchObject({ balanceAsOf: "2026-12-01", historyThrough: "2026-12-09" });
     }));
 
   test("large balances survive the round trip exactly", () =>

@@ -232,7 +232,17 @@ function isSteady(amounts: readonly number[]): boolean {
   return unchanged * 2 >= amounts.length - 1;
 }
 
-function findPriceChanges(run: readonly Transaction[]): DetectedPriceChange[] {
+/**
+ * Where the price of a charge changed, given its charges oldest first. Sizes are
+ * compared, not signs. Only a steady charge has a price: a change counts when it is more
+ * than PRICE_CHANGE_THRESHOLD away from the middle of the three charges before it and
+ * more than twice their spread, so exchange-rate drift is not a change.
+ *
+ * Exported so that every client shows the same price changes the alerts are raised for.
+ */
+export function findPriceChanges(
+  run: readonly Pick<Transaction, "date" | "amount">[],
+): DetectedPriceChange[] {
   const changes: DetectedPriceChange[] = [];
   if (!isSteady(run.map((t) => Math.abs(t.amount)))) return changes;
   for (let i = 1; i < run.length; i++) {
@@ -240,11 +250,12 @@ function findPriceChanges(run: readonly Transaction[]): DetectedPriceChange[] {
     const baseline = median(previous);
     if (baseline === 0) continue;
     const spread = (Math.max(...previous) - Math.min(...previous)) / baseline;
-    const current = Math.abs((run[i] as Transaction).amount);
+    const charge = run[i] as Pick<Transaction, "date" | "amount">;
+    const current = Math.abs(charge.amount);
     const change = Math.abs(current - baseline) / baseline;
     if (change > PRICE_CHANGE_THRESHOLD && change > 2 * spread) {
       changes.push({
-        date: (run[i] as Transaction).date,
+        date: charge.date,
         oldAmount: Math.round(baseline),
         newAmount: current,
       });

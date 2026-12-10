@@ -1,6 +1,6 @@
 import type { CashFlowResponse } from "@warren/core";
 import { describe, expect, test } from "vitest";
-import { sumTerms } from "./sum";
+import { MAX_INCOME_TERMS, sumTerms } from "./sum";
 
 const TODAY = "2026-12-09";
 type SpendingAccount = CashFlowResponse["accounts"][number];
@@ -12,12 +12,20 @@ const account = (
   balanceAsOf: string | null = TODAY,
 ): SpendingAccount => ({ id: name, name, type, balance, balanceAsOf });
 
+type Deposit = readonly [label: string, date: string, amount: number];
+
 function cashFlow(
   accounts: SpendingAccount[],
-  { committedTotal = 0, setAside = 0 } = {},
+  {
+    committedTotal = 0,
+    setAside = 0,
+    horizon = "2026-12-11",
+    expected = [] as readonly Deposit[],
+  } = {},
 ): CashFlowResponse {
   const spendableNow = accounts.reduce((sum, a) => sum + a.balance, 0);
-  const spare = spendableNow - committedTotal - setAside;
+  const expectedIncomeTotal = expected.reduce((sum, [, , amount]) => sum + amount, 0);
+  const spare = spendableNow - committedTotal + expectedIncomeTotal - setAside;
   return {
     accounts,
     pace: null,
@@ -25,7 +33,7 @@ function cashFlow(
       currency: "CAD",
       today: TODAY,
       spendableNow,
-      horizon: "2026-12-11",
+      horizon,
       horizonReason: "payday",
       committed:
         committedTotal === 0
@@ -42,6 +50,16 @@ function cashFlow(
               },
             ],
       committedTotal,
+      expectedIncome: expected.map(([label, date, amount]) => ({
+        seriesId: label,
+        label,
+        kind: "income" as const,
+        date,
+        amount,
+        overdue: false,
+        balanceAfter: 0,
+      })),
+      expectedIncomeTotal,
       setAside,
       spare,
       lookAhead: [],
@@ -50,7 +68,7 @@ function cashFlow(
       shortfall: spare < 0,
       chargesCounted: 0,
       awaitingReview: 0,
-      headline: { state: "covered_until_payday", until: "2026-12-11", shortBy: 0 },
+      headline: { state: "covered_until_payday", until: horizon, shortBy: 0 },
     },
   };
 }
@@ -113,6 +131,13 @@ describe("the sum under the headline", () => {
   });
 
   test("what is printed always adds up to the spare figure", () => {
+    const deposits: Deposit[] = [
+      ["Side Gig", "2026-12-10", 60000],
+      ["Tutoring", "2026-12-10", 4550],
+      ["Side Gig", "2026-12-17", 60000],
+      ["Tutoring", "2026-12-17", 4550],
+    ];
+    expect(deposits.length).toBeGreaterThan(MAX_INCOME_TERMS);
     const balances = [-50000, -1, 0, 5000, 100000];
     const types = ["chequing", "credit"] as const;
     for (const a of balances) {
@@ -126,6 +151,8 @@ describe("the sum under the headline", () => {
               const data = cashFlow([account("A", first, a), account("B", second, b), ...extra], {
                 committedTotal: 12345,
                 setAside: 100,
+                // No deposit, one, and more than fit as terms of their own.
+                expected: deposits.slice(0, (Math.abs(a + b) / 50) % (deposits.length + 1)),
               });
               const { total, result } = readBack(data);
               expect(total).toBe(data.projection.spare);
@@ -134,6 +161,11 @@ describe("the sum under the headline", () => {
               expect(terms.slice(0, -1).reduce((sum, t) => sum + t.value, 0)).toBe(
                 terms.at(-1)!.value,
               );
+              // A total that opens shows accounts that add up to it.
+              for (const term of terms) {
+                if (!term.accounts) continue;
+                expect(term.accounts.reduce((sum, line) => sum + line.value, 0)).toBe(term.value);
+              }
             }
           }
         }
@@ -169,5 +201,89 @@ describe("the sum under the headline", () => {
     expect(written(cashFlow(fresh))[0]).toBe("$3,120.45 across 4 accounts");
     const owing = fresh.map((a) => ({ ...a, balance: -Math.abs(a.balance) }));
     expect(written(cashFlow(owing))[0]).toBe("−$3,879.55 across 4 accounts");
+  });
+  test("a collapsed total opens to each account: name, balance and balance date", () => {
+    const data = cashFlow([
+      account("Chequing", "chequing", 300000),
+      account("Joint", "chequing", -2500, "2026-12-08"),
+      account("Visa", "credit", -20000, "2026-11-18"),
+      account("Store card", "credit", 1500, null),
+    ]);
+    const [total, ...rest] = sumTerms(data);
+    expect(total?.accounts?.map((a) => [a.name, a.amount, a.note, a.asOf])).toEqual([
+      ["Chequing", "$3,000.00", null, "as of today"],
+      ["Store card", "$15.00", "in credit", "no balance date"],
+      ["Joint", "−$25.00", "overdrawn", "as of yesterday"],
+      ["Visa", "$200.00", "owed", "as of November 18"],
+    ]);
+    expect(total?.accounts?.reduce((sum, a) => sum + a.value, 0)).toBe(279000);
+    // Only the total opens.
+    expect(rest.every((term) => term.accounts === undefined)).toBe(true);
+  });
+
+  test("three accounts or fewer are terms of their own, with nothing to open", () => {
+    const data = cashFlow([account("Chequing", "chequing", 1000), account("Visa", "credit", -5)]);
+    expect(sumTerms(data).every((term) => term.accounts === undefined)).toBe(true);
+  });
+});
+
+describe("a second income before the horizon", () => {
+  const accounts = [account("Chequing", "chequing", 20000)];
+
+  test("is a term of its own, with whose it is and the day, and is part of spare", () => {
+    const data = cashFlow(accounts, {
+      committedTotal: 50000,
+      setAside: 1000,
+      horizon: "2026-12-18",
+      expected: [["Side Gig", "2026-12-15", 60000]],
+    });
+    expect(written(data)).toEqual([
+      "$200.00 in Chequing",
+      "−$500.00 spoken for: Rent, tomorrow",
+      "+$600.00 expected from Side Gig, Tuesday",
+      "−$10.00 set aside by you",
+      "=$290.00 spare until Friday",
+    ]);
+    expect(readBack(data)).toEqual({ total: 29000, result: 29000 });
+  });
+
+  test("the same money without the deposit is short, and says so", () => {
+    const data = cashFlow(accounts, { committedTotal: 50000 });
+    expect(written(data).at(-1)).toBe("=−$300.00 spare until Friday");
+    expect(sumTerms(data).at(-1)?.tone).toBe("shortfall");
+    expect(written(data).some((line) => line.includes("expected"))).toBe(false);
+  });
+
+  test("each deposit is a term, named by tomorrow, a weekday or a date", () => {
+    const data = cashFlow(accounts, {
+      horizon: "2026-12-31",
+      expected: [
+        ["Side Gig", "2026-12-10", 60000],
+        ["Tutoring", "2026-12-12", 4550],
+        ["Side Gig", "2026-12-24", 60000],
+      ],
+    });
+    expect(written(data).slice(2, 5)).toEqual([
+      "+$600.00 expected from Side Gig, tomorrow",
+      "+$45.50 expected from Tutoring, Saturday",
+      "+$600.00 expected from Side Gig, December 24",
+    ]);
+    expect(readBack(data).total).toBe(data.projection.spare);
+  });
+
+  test("more than three deposits collapse to one total", () => {
+    const data = cashFlow(accounts, {
+      horizon: "2026-12-31",
+      expected: [
+        ["Side Gig", "2026-12-10", 60000],
+        ["Side Gig", "2026-12-17", 60000],
+        ["Tutoring", "2026-12-19", 4550],
+        ["Side Gig", "2026-12-24", 60000],
+      ],
+    });
+    expect(written(data).filter((line) => line.includes("expected"))).toEqual([
+      "+$1,845.50 expected from 4 deposits",
+    ]);
+    expect(readBack(data)).toEqual({ total: 204550, result: 204550 });
   });
 });

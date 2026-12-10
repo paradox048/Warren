@@ -22,6 +22,7 @@ export const toAccount = (r: Row<typeof schema.accounts>): Account => ({
   currency: r.currency,
   balance: r.balance,
   balanceAsOf: r.balanceAsOf,
+  historyThrough: r.historyThrough,
   isSpending: r.isSpending,
 });
 

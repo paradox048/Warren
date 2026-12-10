@@ -11,6 +11,7 @@ import {
   listSnapshots,
   recordSyncFailure,
   saveRates,
+  type Executor,
 } from "@warren/db";
 import { createTestUser, withRollback } from "@warren/db/testing";
 import { parseStatement } from "@warren/providers";
@@ -261,6 +262,179 @@ describe("importStatement", () => {
     }));
 });
 
+describe("how far an import says the account's history runs", () => {
+  const ofx = (asOf: string, rows: [string, string, string][]) =>
+    parse(
+      `<OFX><STMTRS><CURDEF>CAD<BANKTRANLIST>${rows
+        .map(([d, a, name]) => `<STMTTRN><DTPOSTED>${d}<TRNAMT>${a}<NAME>${name}</STMTTRN>`)
+        .join("")}</BANKTRANLIST><LEDGERBAL><BALAMT>0.00<DTASOF>${asOf}</LEDGERBAL></STMTRS></OFX>`,
+    );
+  const visa = (tx: Executor, userId: string) =>
+    createAccount(tx, userId, { name: "Visa", type: "credit", currency: "CAD" });
+  const historyThrough = async (tx: Executor, userId: string) =>
+    (await listAccounts(tx, userId)).map((a) => a.historyThrough);
+
+  test("a new account, and one whose balance was typed in, has no such day", () =>
+    withRollback(async (tx) => {
+      const userId = await createTestUser(tx);
+      await createAccount(tx, userId, {
+        name: "Chequing",
+        type: "chequing",
+        currency: "CAD",
+        balance: 5000,
+        balanceAsOf: TODAY,
+      });
+      expect(await historyThrough(tx, userId)).toEqual([null]);
+    }));
+
+  test("a statement that states its closing date covers the quiet days up to it", () =>
+    withRollback(async (tx) => {
+      const userId = await createTestUser(tx);
+      const account = await visa(tx, userId);
+      const file = ofx("20261130", [["20261118", "-50.00", "CORNER SHOP"]]);
+      await importStatement(tx, userId, account.id, file, { today: TODAY });
+      expect(await historyThrough(tx, userId)).toEqual(["2026-11-30"]);
+    }));
+
+  test("a file with no closing date runs to its latest row, whatever the form says", () =>
+    withRollback(async (tx) => {
+      const userId = await createTestUser(tx);
+      const account = await visa(tx, userId);
+      const file = parse("2026-11-18,CORNER SHOP,50.00,\n2026-11-02,BOOKS,30.00,\n");
+      await importStatement(tx, userId, account.id, file, {
+        today: TODAY,
+        balance: -8000,
+        balanceAsOf: TODAY,
+      });
+      expect(await listAccounts(tx, userId)).toMatchObject([
+        { balanceAsOf: TODAY, historyThrough: "2026-11-18" },
+      ]);
+    }));
+
+  test("a row later than the closing date counts, and the same file again changes nothing", () =>
+    withRollback(async (tx) => {
+      const userId = await createTestUser(tx);
+      const account = await visa(tx, userId);
+      const file = ofx("20261130", [["20261202", "-50.00", "CORNER SHOP"]]);
+      await importStatement(tx, userId, account.id, file, { today: TODAY });
+      await importStatement(tx, userId, account.id, file, { today: TODAY });
+      expect(await historyThrough(tx, userId)).toEqual(["2026-12-02"]);
+    }));
+
+  test("an older statement imported afterwards never moves the day back", () =>
+    withRollback(async (tx) => {
+      const userId = await createTestUser(tx);
+      const account = await visa(tx, userId);
+      const november = ofx("20261130", [["20261118", "-50.00", "CORNER SHOP"]]);
+      const october = ofx("20261031", [["20261015", "-40.00", "CORNER SHOP"]]);
+      await importStatement(tx, userId, account.id, november, { today: TODAY });
+      await importStatement(tx, userId, account.id, october, { today: TODAY });
+      expect(await historyThrough(tx, userId)).toEqual(["2026-11-30"]);
+    }));
+
+  test("a statement dated after today is taken to run to today", () =>
+    withRollback(async (tx) => {
+      const userId = await createTestUser(tx);
+      const account = await visa(tx, userId);
+      const file = ofx("20261231", [["20261118", "-50.00", "CORNER SHOP"]]);
+      await importStatement(tx, userId, account.id, file, { today: TODAY });
+      expect(await historyThrough(tx, userId)).toEqual([TODAY]);
+    }));
+
+  test("a statement with no rows and no closing date says nothing", () =>
+    withRollback(async (tx) => {
+      const userId = await createTestUser(tx);
+      const account = await visa(tx, userId);
+      // The parsers refuse an empty file; the engine is held to the same rule on its own.
+      const empty = { format: "ofx" as const, rows: [], currency: null, balance: null };
+      await importStatement(tx, userId, account.id, empty, { today: TODAY });
+      expect(await historyThrough(tx, userId)).toEqual([null]);
+    }));
+
+  test("an import into an account whose connection is broken moves the day forward too", () =>
+    withRollback(async (tx) => {
+      const userId = await createTestUser(tx);
+      const connection = await createConnection(tx, userId, {
+        provider: "plaid",
+        institution: "Fake Bank",
+      });
+      await recordSyncFailure(tx, userId, connection.id, {
+        kind: "auth",
+        code: "LOGIN",
+        reason: "Sign in again.",
+      });
+      const account = await createAccount(tx, userId, {
+        connectionId: connection.id,
+        name: "Visa",
+        type: "credit",
+        currency: "CAD",
+        historyThrough: "2026-11-01",
+      });
+      const file = ofx("20261130", [["20261118", "-50.00", "CORNER SHOP"]]);
+      await importStatement(tx, userId, account.id, file, { today: TODAY });
+      expect(await historyThrough(tx, userId)).toEqual(["2026-11-30"]);
+    }));
+
+  test("a household kept by statements alone sees its newest pay period once the statement covers it", () =>
+    withRollback(async (tx) => {
+      const userId = await createTestUser(tx);
+      const chequing = await createAccount(tx, userId, {
+        name: "Chequing",
+        type: "chequing",
+        currency: "CAD",
+      });
+      const card = await visa(tx, userId);
+      const pay = (date: string): [string, string, string] => [
+        date,
+        "2400.00",
+        "PAYROLL DEPOSIT NORTHWIND",
+      ];
+      await importStatement(
+        tx,
+        userId,
+        chequing.id,
+        ofx("20261208", [
+          pay("20261002"),
+          pay("20261016"),
+          pay("20261030"),
+          pay("20261113"),
+          pay("20261127"),
+        ]),
+        { today: TODAY },
+      );
+      const starts = async () => {
+        const income = (await listSeries(tx, userId)).find((s) => s.kind === "income");
+        return keptByPeriod({
+          transactions: await listAllTransactions(tx, userId),
+          accounts: await listAccounts(tx, userId),
+          rates: [],
+          incomeSeriesId: income?.id ?? null,
+          today: TODAY,
+        }).map((p) => p.start);
+      };
+
+      // An export with no closing date: the card's last purchase, on 2026-11-18, is as far
+      // as anyone can say its history runs, so the period from 2026-11-13 is held back.
+      const rows = "2026-09-20,CORNER SHOP,12.00,\n2026-11-18,CORNER SHOP,50.00,\n";
+      await importStatement(tx, userId, card.id, parse(rows), {
+        today: TODAY,
+        balance: -5000,
+        balanceAsOf: TODAY,
+      });
+      expect(await starts()).toEqual(["2026-10-02", "2026-10-16", "2026-10-30"]);
+
+      // The statement itself, closing on 2026-11-30: the quiet week is known to be quiet.
+      await importStatement(
+        tx,
+        userId,
+        card.id,
+        ofx("20261130", [["20261118", "-50.00", "CORNER SHOP"]]),
+        { today: TODAY },
+      );
+      expect(await starts()).toEqual(["2026-10-02", "2026-10-16", "2026-10-30", "2026-11-13"]);
+    }));
+});
+
 describe("the demo household in the database", () => {
   test("seeding runs the real pipeline and reproduces the hand calculation", () =>
     withRollback(async (tx) => {
@@ -273,6 +447,7 @@ describe("the demo household in the database", () => {
       const series = await listSeries(tx, userId);
       const rates = await listRates(tx);
       expect(accounts).toHaveLength(6);
+      expect(accounts.map((a) => a.historyThrough)).toEqual(Array(6).fill(TODAY));
       expect(await listHoldings(tx, userId)).not.toHaveLength(0);
 
       const projection = projectCashFlow({ accounts, series, rates, today: TODAY });

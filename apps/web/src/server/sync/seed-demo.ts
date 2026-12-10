@@ -37,6 +37,8 @@ export async function seedDemo(db: Executor, userId: string, today: IsoDate): Pr
         currency: account.currency,
         balance: account.balance,
         balanceAsOf: account.balanceAsOf,
+        // The household is written whole, up to today: nothing newer is missing.
+        historyThrough: today,
         isSpending: account.isSpending,
       });
       idOf.set(account.id, created.id);

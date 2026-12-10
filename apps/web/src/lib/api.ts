@@ -10,14 +10,6 @@ export interface SessionUser {
   readonly name: string;
 }
 
-/** Who is signed in, or null. */
-export async function fetchSession(): Promise<SessionUser | null> {
-  const response = await fetch("/api/auth/get-session", { credentials: "include" });
-  if (!response.ok) return null;
-  const body = (await response.json().catch(() => null)) as { user?: SessionUser } | null;
-  return body?.user ? { email: body.user.email, name: body.user.name } : null;
-}
-
 export async function signIn(
   email: string,
   password: string,

@@ -2,8 +2,10 @@
 
 import { useQuery } from "@tanstack/react-query";
 import type { AlertType, IsoDate, SeriesView } from "@warren/core";
+import Link from "next/link";
 import { useEffect, useRef } from "react";
 import { api, keys } from "@/lib/api";
+import { connectionHref } from "@/lib/connection-health";
 import { list, onDay, plural } from "@/lib/format";
 import { Card, H2 } from "../ui";
 
@@ -57,6 +59,14 @@ export function DigestCard({ today, waiting }: { today: IsoDate; waiting: readon
           <div key={alert.id} className="flex flex-col gap-0.5 border-b border-line py-3.5">
             <span className="font-semibold">{ALERT_TITLE[alert.type]}</span>
             <span className="n text-muted">{alert.message}</span>
+            {alert.type === "needs_reconnect" || alert.type === "connection_failing" ? (
+              <Link
+                href={connectionHref(alert.connectionId ?? null)}
+                className="inline-flex min-h-11 items-center font-semibold"
+              >
+                Fix this on Accounts
+              </Link>
+            ) : null}
           </div>
         ))}
         {waiting.length > 0 ? (

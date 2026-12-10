@@ -14,10 +14,13 @@ import {
   type CashFlowProjection,
   type CashFlowResponse,
   type Hypothetical,
+  type Account,
   type IsoDate,
+  type KeptResponse,
   type ProjectionView,
   type RecurringSeries,
   type SeriesView,
+  type Transaction,
 } from "@warren/core";
 import {
   listAccounts,
@@ -50,6 +53,8 @@ export function projectionView(projection: CashFlowProjection): ProjectionView {
     horizonReason: projection.horizonReason,
     committed: [...projection.committed],
     committedTotal: projection.committedTotal,
+    expectedIncome: [...projection.expectedIncome],
+    expectedIncomeTotal: projection.expectedIncomeTotal,
     setAside: projection.setAside,
     spare: projection.spare,
     lookAhead: [...projection.lookAhead],
@@ -134,22 +139,62 @@ export async function cashFlowResponse(
   };
 }
 
-export async function keptResponse(db: Executor, userId: string, today: IsoDate) {
+/**
+ * What counted subscriptions and bills take in a month and in a year, in the display
+ * currency. It goes by what a charge is (`kind`), not by where it was found: regular
+ * saving and income are never part of it, and a loan payment found as a transfer out is.
+ */
+export function regularTotals(
+  series: readonly RecurringSeries[],
+  inDisplay: (amount: number, currency: string) => number,
+): { monthly: number; yearly: number } {
+  const takes = series.filter(
+    (s) => isCounted(s) && (s.kind === "subscription" || s.kind === "bill"),
+  );
+  return {
+    monthly: takes.reduce((sum, s) => sum + inDisplay(monthlyAmount(s), s.currency), 0),
+    yearly: takes.reduce((sum, s) => sum + inDisplay(yearlyAmount(s), s.currency), 0),
+  };
+}
+
+/**
+ * True when the newest period listed ended with the latest pay, so it is the pay period
+ * that has just finished (spec 14.4). A period ends the day the next pay arrives. When an
+ * account's history stops early, later periods are left out and the newest one listed
+ * is an older one.
+ */
+export function newestIsLatest(
+  periods: readonly { readonly end: IsoDate }[],
+  input: {
+    readonly transactions: readonly Pick<Transaction, "accountId" | "seriesId" | "date">[];
+    readonly accounts: readonly Pick<Account, "id" | "isSpending">[];
+    readonly incomeSeriesId: string | null;
+    readonly today: IsoDate;
+  },
+): boolean {
+  const newest = periods.at(-1);
+  if (!newest || input.incomeSeriesId === null) return false;
+  const spending = new Set(input.accounts.filter((a) => a.isSpending).map((a) => a.id));
+  let latestPay: IsoDate | null = null;
+  for (const t of input.transactions) {
+    if (t.seriesId !== input.incomeSeriesId || !spending.has(t.accountId)) continue;
+    if (t.date > input.today) continue;
+    if (latestPay === null || t.date > latestPay) latestPay = t.date;
+  }
+  return newest.end === latestPay;
+}
+
+export async function keptResponse(
+  db: Executor,
+  userId: string,
+  today: IsoDate,
+): Promise<KeptResponse> {
   const { accounts, rates, projection } = await loadProjection(db, userId, today);
   const transactions = await listAllTransactions(db, userId);
-  return {
-    currency: DISPLAY_CURRENCY,
-    periods: unlessRateMissing(
-      () =>
-        keptByPeriod({
-          transactions,
-          accounts,
-          rates,
-          incomeSeriesId: projection.incomeSeriesId,
-          today,
-          currency: DISPLAY_CURRENCY,
-        }),
-      [],
-    ),
-  };
+  const input = { transactions, accounts, incomeSeriesId: projection.incomeSeriesId, today };
+  const periods = unlessRateMissing(
+    () => keptByPeriod({ ...input, rates, currency: DISPLAY_CURRENCY }),
+    [],
+  );
+  return { currency: DISPLAY_CURRENCY, periods, newestIsLatest: newestIsLatest(periods, input) };
 }

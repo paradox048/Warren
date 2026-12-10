@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Suspense, useEffect, type ReactNode } from "react";
 import { api, keys, signOut, type SessionUser } from "@/lib/api";
-import { plural } from "@/lib/format";
+import { accountsLine } from "@/lib/connection-health";
 import { Button, cx } from "./ui";
 
 const NAV = [
@@ -54,12 +54,9 @@ export function AppShell({ children }: { children: ReactNode }) {
     if (session.isSuccess && session.data === null) router.replace("/sign-in");
   }, [session.isSuccess, session.data, router]);
 
-  const healthy = new Set(
-    (connections.data?.connections ?? []).filter((c) => c.status === "healthy").map((c) => c.id),
-  );
-  const all = accounts.data?.accounts ?? [];
   const user = session.data;
-  const upToDate = all.filter((a) => a.connectionId === null || healthy.has(a.connectionId)).length;
+  // Says "up to date" only when it is true; otherwise how many are not, and where to fix it.
+  const line = accountsLine(accounts.data?.accounts ?? [], connections.data?.connections);
 
   return (
     <div className="flex min-h-screen flex-wrap">
@@ -80,13 +77,17 @@ export function AppShell({ children }: { children: ReactNode }) {
           </Suspense>
         </div>
         <div className="flex flex-col gap-1.5 px-3 text-[13px] text-muted max-md:ml-auto max-md:px-0 max-md:[&>span]:hidden">
-          {all.length > 0 ? (
-            <span>
-              {upToDate === all.length
-                ? `All ${plural(all.length, "account")} up to date`
-                : `${upToDate} of ${plural(all.length, "account")} up to date`}
-            </span>
-          ) : null}
+          {line === null ? null : line.href === null ? (
+            <span>{line.text}</span>
+          ) : (
+            // A link, so unlike the quiet lines around it this one also shows on a phone.
+            <Link
+              href={line.href}
+              className="inline-flex min-h-11 items-center font-semibold text-attention hover:text-ink"
+            >
+              {line.text}
+            </Link>
+          )}
           {user ? (
             <>
               {isDemo(user.email) ? (

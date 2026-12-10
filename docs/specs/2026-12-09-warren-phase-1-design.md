@@ -402,8 +402,10 @@ These do not block Phase 1.
 - How SnapTrade labels Questrade's registered accounts (TFSA, RRSP, FHSA) is not
   documented. Warren reads the kind from the account's own label; confirm on the first
   real connection.
-- Whether a second regular deposit that lands before the main pay should count towards
-  spare (see 14.12).
+- Settled 2026-12-10: a second regular deposit expected before the main pay counts
+  towards spare, as its own term in the sum (14.3, 14.12). Still open: how to word the
+  headline when a charge falls before that deposit, so the user is short for a few days
+  although the sum ends above zero.
 - Plaid's per-connection price in Canada is shown only during the production
   application.
 - The public product name needs a domain, app-store and trademark check.
@@ -653,12 +655,25 @@ not the spending money.
 |---|---|---|
 | **Covered** | No shortfall before the horizon | `shortfall === false` |
 | **Spoken for** | Committed occurrences before the horizon (13.8) | `committed` |
+| **Expected** | Deposits from counted income other than the main pay, expected after today and before the horizon | `expectedIncome` |
 | **Set aside** | Money the user has told Warren not to count as spare (14.5) | `setAside` |
-| **Spare** | Spendable now, minus spoken for, minus set aside | `leftToSpend - setAside` |
+| **Spare** | Spendable now, minus spoken for, plus expected, minus set aside | `leftToSpend - setAside` |
 | **Kept** | What a completed pay period ended up with (14.4) | `kept` |
 
 "Left to spend" is no longer used in the interface. It remains the name of the
-value in `packages/core`.
+value in `packages/core`: spendable now, minus spoken for, plus expected.
+
+The main pay is never "expected": it sets the horizon, and spare is what there
+is until it arrives. A deposit that is due today or overdue and has not posted
+is not "expected" either. It counts when it shows up in the account.
+
+Covered and spare follow one rule, so they cannot disagree. The shortfall test
+walks the same items in date order: charges from the day they are due, expected
+deposits from the day they are expected, nothing for a deposit that is due and
+has not posted. The balance it ends on is spare. "Covered" is therefore never
+said above a negative spare. The reverse can happen: a charge that falls before
+an expected deposit leaves the user short for those days, and the headline says
+so, although the sum ends above zero.
 
 ### 14.3 Headline and the sum under it
 
@@ -675,10 +690,17 @@ is covered.
 
 Under the headline Home always shows the sum, so the figure can be checked:
 each spending account's balance (with "as of <date>" when it is more than a
-day old), minus what is spoken for before the horizon, minus anything set
-aside, equals spare. More than three terms on one side collapse to a total
-that opens to the list. Below the sum: how many regular charges the figure is
-based on and how many are waiting for a yes or no.
+day old), minus what is spoken for before the horizon, plus each deposit
+expected before the horizon from an income other than the main pay
+("+ $600.00 expected from <name>, Tuesday"), minus anything set aside, equals
+spare. The terms printed always add up to the spare figure printed.
+
+More than three accounts collapse to one total. The total is a button that
+opens a list of each account: its name, its balance and the date of that
+balance. The list opens over the page, so nothing else moves. More than three
+expected deposits collapse to one total ("expected from 4 deposits"). Below
+the sum: how many regular charges the figure is based on and how many are
+waiting for a yes or no.
 
 ### 14.4 Kept
 
@@ -750,7 +772,8 @@ Home replaces the separate alert list with a short digest:
    then, ending "Nothing else needs you" when 1 and 2 are empty.
 
 Warren records when each user last opened Home. The digest never asks the user
-to do anything except answer review questions.
+to do anything except answer review questions, with one exception: a line about a
+broken connection links to the place on Accounts where it can be fixed.
 
 ### 14.9 The 30-day chart
 
@@ -777,7 +800,7 @@ to do anything except answer review questions.
 | `user_state` (new table) | user, time Home was last opened |
 | `GET /cash-flow` | also returns spare, the set-aside total, the terms of the sum and usual pace |
 | `POST /cash-flow/what-if` | amount and date in the body; returns the projection with that one extra outflow. Stores nothing. A body, not a query string, so amounts stay out of request logs |
-| `GET /kept` | the last six completed pay periods |
+| `GET /kept` | the last six completed pay periods, and whether the newest one listed is the period that has just ended |
 | `GET /set-asides`, `POST /set-asides`, `DELETE /set-asides/:id` | list, create, release |
 | `GET /digest`, `POST /digest/seen` | the items of 14.8; record that Home was opened |
 
@@ -795,9 +818,13 @@ These were found by review of the finished code and are now how Warren behaves.
   has not posted, charges due today are not treated as paid from it. Warren says you
   are short until the pay shows up in the account. The 30-day line still draws the
   expected deposit (13.8).
-- **A second income before payday** is credited in the shortfall test from the day it
-  is expected, as 13.8 says, but is not part of spare (14.2). The two can therefore
-  disagree in a two-income household. This is an open item.
+- **A second income before payday.** A deposit from a counted income series other than
+  the main pay, expected after today and before the horizon, is credited in the
+  shortfall test from the day it is expected and is part of spare, as its own term in
+  the sum (14.2, 14.3). The main pay is never such a term. A deposit that is due today
+  or overdue and has not posted is credited nowhere until it arrives: not against
+  today's charges and not against later ones. The what-if uses the same calculation.
+  The 30-day line still draws every expected deposit (13.8).
 - **Kept needs complete history.** A pay period is shown only when every day-to-day
   account covers all of it. An account's history runs from its first transaction to its
   last one. For an account fetched from an institution it runs on to the date of its
@@ -818,3 +845,12 @@ These were found by review of the finished code and are now how Warren behaves.
   separate Investments screen.
 - **Each regular charge has its own page:** every time it was charged, price changes,
   rename, change of kind, cancel, and "this does not repeat", each with an undo.
+- **History complete through.** Each account records the date through which its
+  transactions are known to be complete: the day of its last successful sync, or the
+  end of the latest imported statement (the file's closing-balance date or its latest
+  row, never after today). A typed balance never sets it. Kept uses this date, so a
+  statement-only account with a quiet week no longer hides the newest pay period. A CSV
+  states no end date, so it counts only up to its latest row.
+- **A broken connection always shows both ways forward:** sign in again, when that
+  kind of institution can be connected here, and import a statement instead. Accounts
+  under it show how old their balance is.

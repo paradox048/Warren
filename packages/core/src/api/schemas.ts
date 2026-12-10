@@ -152,7 +152,7 @@ export type SeriesView = z.infer<typeof seriesViewSchema>;
 export const recurringResponseSchema = z.object({
   currency: currencySchema,
   series: z.array(seriesViewSchema),
-  /** Counted outflows only, converted to the display currency. */
+  /** Counted subscriptions and bills only, never saving or income, in the display currency. */
   totals: z.object({ monthly: minorUnitsSchema, yearly: minorUnitsSchema }),
 });
 
@@ -200,6 +200,12 @@ export const projectionSchema = z.object({
   horizonReason: z.enum(["payday", "payday_due", "month_end"]),
   committed: z.array(projectedItemSchema),
   committedTotal: minorUnitsSchema,
+  /**
+   * Deposits other than the main pay expected after today and before the horizon. With
+   * the accounts, `committedTotal` and `setAside` they add up to `spare`.
+   */
+  expectedIncome: z.array(projectedItemSchema),
+  expectedIncomeTotal: minorUnitsSchema,
   setAside: minorUnitsSchema,
   spare: minorUnitsSchema,
   lookAhead: z.array(projectedItemSchema),
@@ -255,7 +261,14 @@ export const keptResponseSchema = z.object({
       kept: minorUnitsSchema,
     }),
   ),
+  /**
+   * True when the newest period listed is the one that ended with the latest pay. False
+   * when an account's history stops early and later periods are left out, or when there
+   * are no periods; then a period is named by its dates, not as "the last pay period".
+   */
+  newestIsLatest: z.boolean(),
 });
+export type KeptResponse = z.infer<typeof keptResponseSchema>;
 
 export const setAsideSchema = z.object({
   id: idSchema,

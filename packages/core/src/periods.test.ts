@@ -51,9 +51,8 @@ function t(
 }
 const pay = (date: string) => t("chq", date, 240000, { seriesId: "pay" });
 const TODAY = "2026-12-09";
-/** Every account is fed by a connection that looked at it today, unless a test says otherwise. */
-const upToDate = (list: Account[]) =>
-  list.map((a) => ({ ...a, connectionId: "bank", balanceAsOf: TODAY }));
+/** Every account's history is complete through today, unless a test says otherwise. */
+const upToDate = (list: Account[]) => list.map((a) => ({ ...a, historyThrough: TODAY }));
 const input = (
   transactions: Transaction[],
   rates: FxRate[] = [],
@@ -222,12 +221,12 @@ describe("keptByPeriod and how far each account's history reaches", () => {
   ];
   const starts = (transactions: Transaction[], list: Account[]) =>
     keptByPeriod(input(transactions, [], list)).map((p) => p.start);
-  const current = { ...chequing, connectionId: "bank", balanceAsOf: TODAY };
-  /** The card as a connection keeps it: the balance date is the day it was last synced. */
-  const synced = { ...card, connectionId: "bank" };
+  const current: Account = { ...chequing, historyThrough: TODAY };
+  /** The card with its history known complete through a day: by a sync or by a statement. */
+  const through = (date: string | null): Account => ({ ...card, historyThrough: date });
 
   test("a spending account with no transactions means no period is shown", () => {
-    expect(starts(fortnights, [current, { ...synced, balanceAsOf: TODAY }])).toEqual([]);
+    expect(starts(fortnights, [current, through(TODAY)])).toEqual([]);
   });
 
   test("a period after an account's history ends is not shown", () => {
@@ -237,10 +236,9 @@ describe("keptByPeriod and how far each account's history reaches", () => {
       t("card", "2026-09-01", -100),
       t("card", "2026-10-20", -5000),
     ];
-    expect(starts(transactions, [current, { ...card, balanceAsOf: null }])).toEqual(["2026-10-02"]);
-    expect(starts(transactions, [current, { ...synced, balanceAsOf: "2026-10-20" }])).toEqual([
-      "2026-10-02",
-    ]);
+    expect(starts(transactions, [current, card])).toEqual(["2026-10-02"]);
+    expect(starts(transactions, [current, through(null)])).toEqual(["2026-10-02"]);
+    expect(starts(transactions, [current, through("2026-10-20")])).toEqual(["2026-10-02"]);
   });
 
   test("a balance typed in by hand does not stretch an account's history", () => {
@@ -253,24 +251,87 @@ describe("keptByPeriod and how far each account's history reaches", () => {
     ];
     const shown = ["2026-10-02", "2026-10-16", "2026-10-30"];
     expect(starts(transactions, [current, { ...card, balanceAsOf: TODAY }])).toEqual(shown);
-    // The same dates from a connection do cover it: the provider had nothing newer.
-    expect(starts(transactions, [current, { ...synced, balanceAsOf: TODAY }])).toEqual([
-      ...shown,
+    // A sync that looked at the card today does cover it: the provider had nothing newer.
+    expect(starts(transactions, [current, through(TODAY)])).toEqual([...shown, "2026-11-13"]);
+  });
+
+  test("a balance typed in on a connected account does not stretch its history either", () => {
+    // The card's connection last synced on 2026-11-20 and then broke. The user typed
+    // today's balance in. Nothing after 2026-11-20 is known to be complete.
+    const transactions = [
+      ...fortnights,
+      t("card", "2026-09-01", -100),
+      t("card", "2026-11-18", -5000),
+    ];
+    const broken: Account = {
+      ...card,
+      connectionId: "bank",
+      balanceAsOf: TODAY,
+      historyThrough: "2026-11-20",
+    };
+    expect(starts(transactions, [current, broken])).toEqual([
+      "2026-10-02",
+      "2026-10-16",
+      "2026-10-30",
+    ]);
+  });
+
+  test("a statement-only account with a quiet week is covered to the end of its statement", () => {
+    // No connection anywhere. The card's statement ran to 2026-11-30 and its last
+    // purchase was on 2026-11-18: the quiet days after it are known, not missing.
+    const transactions = [
+      ...fortnights,
+      t("card", "2026-09-01", -100),
+      t("card", "2026-11-18", -5000),
+    ];
+    const imported: Account = { ...card, connectionId: null, historyThrough: "2026-11-30" };
+    expect(starts(transactions, [current, imported])).toEqual([
+      "2026-10-02",
+      "2026-10-16",
+      "2026-10-30",
       "2026-11-13",
     ]);
+    // The same account before that statement: the newest period is held back.
+    expect(starts(transactions, [current, card])).toEqual([
+      "2026-10-02",
+      "2026-10-16",
+      "2026-10-30",
+    ]);
+  });
+
+  test("history known through an earlier day never shortens what the transactions show", () => {
+    const transactions = [
+      ...fortnights,
+      t("card", "2026-09-01", -100),
+      t("card", "2026-11-26", -5000),
+    ];
+    expect(starts(transactions, [current, through("2026-10-01")])).toHaveLength(4);
+  });
+
+  test("history said to be complete after today is read as complete through today", () => {
+    const transactions = [...fortnights, t("card", "2026-09-01", -100)];
+    const early = keptByPeriod({
+      ...input(
+        transactions,
+        [],
+        [{ ...chequing, historyThrough: "2026-12-31" }, through("2026-12-31")],
+      ),
+      today: "2026-11-20",
+    });
+    // On 2026-11-20 the period from 2026-11-13 is still running, and is not reported.
+    expect(early.map((p) => p.start)).toEqual(["2026-10-02", "2026-10-16", "2026-10-30"]);
   });
 
   test("a period is shown when history reaches its last day, the day before the next pay", () => {
     const transactions = [...fortnights, t("card", "2026-09-01", -100)];
-    const through = (date: string) =>
-      starts(transactions, [current, { ...synced, balanceAsOf: date }]);
-    expect(through("2026-10-29")).toEqual(["2026-10-02", "2026-10-16"]);
-    expect(through("2026-10-28")).toEqual(["2026-10-02"]);
+    const shownWith = (date: string) => starts(transactions, [current, through(date)]);
+    expect(shownWith("2026-10-29")).toEqual(["2026-10-02", "2026-10-16"]);
+    expect(shownWith("2026-10-28")).toEqual(["2026-10-02"]);
   });
 
-  test("a connected account with no recent activity is covered up to the date of its balance", () => {
+  test("an account with no recent activity is covered up to the day its history is known through", () => {
     const transactions = [...fortnights, t("card", "2026-09-01", -100)];
-    expect(starts(transactions, [current, { ...synced, balanceAsOf: TODAY }])).toEqual([
+    expect(starts(transactions, [current, through(TODAY)])).toEqual([
       "2026-10-02",
       "2026-10-16",
       "2026-10-30",
@@ -279,14 +340,9 @@ describe("keptByPeriod and how far each account's history reaches", () => {
   });
 
   test("the account the pay lands in is held to the same rule", () => {
-    // Chequing has no balance date, so its history ends at the last pay, 2026-11-27.
+    // Nothing says how far chequing's history runs, so it ends at the last pay, 2026-11-27.
     const transactions = [...fortnights, t("card", "2026-09-01", -100)];
-    expect(
-      starts(transactions, [
-        { ...chequing, balanceAsOf: null },
-        { ...synced, balanceAsOf: TODAY },
-      ]),
-    ).toHaveLength(4);
+    expect(starts(transactions, [chequing, through(TODAY)])).toHaveLength(4);
   });
 
   test("usual pace is worked out from covered periods only", () => {
@@ -295,12 +351,10 @@ describe("keptByPeriod and how far each account's history reaches", () => {
       t("card", "2026-09-01", -100),
       t("card", "2026-10-20", -5000),
     ];
-    expect(
-      usualPace(input(transactions, [], [current, { ...card, balanceAsOf: null }])),
-    ).toBeNull();
-    expect(
-      usualPace(input(transactions, [], [current, { ...synced, balanceAsOf: TODAY }])),
-    ).toMatchObject({ periodsCompared: 4 });
+    expect(usualPace(input(transactions, [], [current, card]))).toBeNull();
+    expect(usualPace(input(transactions, [], [current, through(TODAY)]))).toMatchObject({
+      periodsCompared: 4,
+    });
   });
 
   test("usual pace says nothing when the period that just ended is not covered", () => {
@@ -311,7 +365,7 @@ describe("keptByPeriod and how far each account's history reaches", () => {
       t("card", "2026-09-01", -100),
       t("card", "2026-11-12", -5000),
     ];
-    const list = [current, { ...card, balanceAsOf: null }];
+    const list = [current, card];
     expect(starts(transactions, list)).toEqual(["2026-10-02", "2026-10-16", "2026-10-30"]);
     expect(usualPace(input(transactions, [], list))).toBeNull();
   });

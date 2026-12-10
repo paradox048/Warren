@@ -2,10 +2,11 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LIABILITY_TYPES, type Account, type AccountType, type Holding } from "@warren/core";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ConnectionsCard } from "@/components/connections-card";
-import { Button, Card, Failed, H2, Loading, PageTitle } from "@/components/ui";
+import { Button, Card, cx, Failed, H2, Loading, PageTitle } from "@/components/ui";
 import { api, errorMessage, keys } from "@/lib/api";
+import { accountAnchor, balanceAge, freshness, type Freshness } from "@/lib/connection-health";
 import { balanceLabel, moneyIn, onDay, plural } from "@/lib/format";
 
 const field = "min-h-11 rounded-control border border-edge bg-surface px-3 text-ink";
@@ -42,10 +43,49 @@ function useRefreshAll() {
   return () => queryClient.invalidateQueries();
 }
 
+const importFileId = (accountId: string) => `import-file-${accountId}`;
+
 export default function AccountsPage() {
   const accounts = useQuery({ queryKey: keys.accounts, queryFn: api.accounts.list });
   const holdings = useQuery({ queryKey: keys.holdings, queryFn: api.holdings.list });
   const cashFlow = useQuery({ queryKey: keys.cashFlow, queryFn: api.cashFlow.get });
+  const connections = useQuery({ queryKey: keys.connections, queryFn: api.connections.list });
+
+  // Which accounts have their statement import open, and the one the user was just sent to.
+  const [importing, setImporting] = useState<ReadonlySet<string>>(new Set());
+  const [sentTo, setSentTo] = useState<{ accountId: string; times: number } | null>(null);
+  const toggleImport = (accountId: string) =>
+    setImporting((open) => {
+      const next = new Set(open);
+      if (!next.delete(accountId)) next.add(accountId);
+      return next;
+    });
+  const openImport = (accountId: string) => {
+    setImporting((open) => new Set(open).add(accountId));
+    setSentTo((last) => ({ accountId, times: (last?.times ?? 0) + 1 }));
+  };
+  useEffect(() => {
+    if (!sentTo) return;
+    const row = document.getElementById(accountAnchor(sentTo.accountId));
+    row?.scrollIntoView({ block: "center" });
+    (document.getElementById(importFileId(sentTo.accountId)) ?? row)?.focus({
+      preventScroll: true,
+    });
+  }, [sentTo]);
+
+  // A link from Home or the navigation names a connection or an account. The page's
+  // data arrives after the browser has looked for it, so go there once it is on screen.
+  const ready = accounts.isSuccess && !connections.isPending && !cashFlow.isPending;
+  const arrived = useRef(false);
+  useEffect(() => {
+    if (!ready || arrived.current) return;
+    arrived.current = true;
+    const id = decodeURIComponent(window.location.hash.slice(1));
+    if (!id) return;
+    const target = document.getElementById(id);
+    target?.scrollIntoView();
+    target?.focus({ preventScroll: true });
+  }, [ready]);
 
   if (accounts.isPending) return <Loading what="your accounts" />;
   if (accounts.isError)
@@ -53,6 +93,9 @@ export default function AccountsPage() {
 
   const all = accounts.data.accounts;
   const today = cashFlow.data?.projection.today;
+  const known = connections.data?.connections;
+  const available = connections.data?.available ?? [];
+  const canConnect = available.includes("plaid") || available.includes("snaptrade");
   const held = new Map<string, Holding[]>();
   for (const holding of holdings.data?.holdings ?? []) {
     held.set(holding.accountId, [...(held.get(holding.accountId) ?? []), holding]);
@@ -64,11 +107,21 @@ export default function AccountsPage() {
         <PageTitle>
           {all.length === 0 ? "No accounts yet." : `You have ${plural(all.length, "account")}.`}
         </PageTitle>
-        <p className="m-0 max-w-[62ch] text-muted">
-          Accounts marked as day to day are the ones Home counts. Warren reads statements you
-          import; it never moves money and never sees your bank password.
-        </p>
+        {all.length === 0 ? (
+          <p className="m-0 max-w-[62ch] text-muted">
+            Warren works from your accounts. Start with the one your pay lands in, or the card you
+            use most; you can add the rest later. Warren never moves money and never sees your bank
+            password.
+          </p>
+        ) : (
+          <p className="m-0 max-w-[62ch] text-muted">
+            Accounts marked as day to day are the ones Home counts. Warren reads statements you
+            import; it never moves money and never sees your bank password.
+          </p>
+        )}
       </header>
+
+      {all.length === 0 && !connections.isPending ? <WaysToStart canConnect={canConnect} /> : null}
 
       {GROUPS.map((group) => {
         const rows = all.filter((a) => group.types.includes(a.type));
@@ -83,6 +136,10 @@ export default function AccountsPage() {
                   account={account}
                   holdings={held.get(account.id) ?? []}
                   today={today}
+                  // Until the connections are known, nothing is called out of date.
+                  state={known && today ? freshness(account, known, today) : "current"}
+                  importing={importing.has(account.id)}
+                  onToggleImport={() => toggleImport(account.id)}
                 />
               ))}
             </ul>
@@ -90,9 +147,49 @@ export default function AccountsPage() {
         );
       })}
 
-      <ConnectionsCard today={today} />
+      <ConnectionsCard today={today} accounts={all} onImport={openImport} />
       <AddAccount />
     </>
+  );
+}
+
+/** The first-run choices. Each one leads to a control that is on this page. */
+function WaysToStart({ canConnect }: { canConnect: boolean }) {
+  const way = "inline-flex min-h-11 items-center font-semibold";
+  return (
+    <Card label="Ways to start">
+      <H2 className="mb-1.5">Ways to start</H2>
+      <ol className="m-0 flex list-none flex-col p-0">
+        {canConnect ? (
+          <li className="border-b border-line py-2">
+            <a href="#connections" className={way}>
+              Connect a bank or brokerage
+            </a>
+            <p className="m-0 max-w-[62ch] text-muted">
+              Warren fetches your balances and transactions for you. You sign in on your
+              bank&rsquo;s side, not here.
+            </p>
+          </li>
+        ) : null}
+        <li className="border-b border-line py-2">
+          <a href="#add-account" className={way}>
+            Add an account by hand
+          </a>
+          <p className="m-0 max-w-[62ch] text-muted">
+            Give it a name and today&rsquo;s balance. That is enough for Home to work.
+          </p>
+        </li>
+        <li className="py-2">
+          <a href="#add-account" className={way}>
+            Import a statement
+          </a>
+          <p className="m-0 max-w-[62ch] text-muted">
+            Add the account first, then import a CSV, OFX or QFX file downloaded from your bank.
+            Warren finds what repeats on its own.
+          </p>
+        </li>
+      </ol>
+    </Card>
   );
 }
 
@@ -100,15 +197,21 @@ function AccountRow({
   account,
   holdings,
   today,
+  state,
+  importing,
+  onToggleImport,
 }: {
   account: Account;
   holdings: Holding[];
   today: string | undefined;
+  /** Whether a connection is keeping this account's balance up to date. */
+  state: Freshness;
+  importing: boolean;
+  onToggleImport: () => void;
 }) {
   const refresh = useRefreshAll();
   const canBeSpending =
     account.type === "chequing" || account.type === "savings" || account.type === "credit";
-  const [importing, setImporting] = useState(false);
   const toggle = useMutation({
     mutationFn: (isSpending: boolean) => api.accounts.update(account.id, { isSpending }),
     onSuccess: refresh,
@@ -123,12 +226,18 @@ function AccountRow({
         : "other",
   );
   const registered = REGISTERED[account.registeredType];
+  // An account whose connection has stopped can always be kept up by statement (spec 13.4).
   const canImport =
-    account.connectionId === null &&
-    (account.type === "chequing" || account.type === "savings" || account.type === "credit");
+    state !== "current" ||
+    (account.connectionId === null &&
+      (account.type === "chequing" || account.type === "savings" || account.type === "credit"));
 
   return (
-    <li className="n border-b border-line py-3.5 last:border-b-0">
+    <li
+      id={accountAnchor(account.id)}
+      tabIndex={-1}
+      className="n scroll-mt-4 border-b border-line py-3.5 last:border-b-0"
+    >
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
         <span className="flex min-w-0 flex-[1_1_220px] flex-col">
           <span className="font-semibold">{account.name}</span>
@@ -136,10 +245,20 @@ function AccountRow({
             {TYPE_LABEL[account.type]}
             {registered ? `, ${registered}` : ""}
             {account.currency !== "CAD" ? `, ${account.currency}` : ""}
-            {account.balanceAsOf && today
+            {state === "current" && account.balanceAsOf && today
               ? `. Balance as of ${onDay(account.balanceAsOf, today).replace(/^on /, "")}`
               : ""}
           </span>
+          {state !== "current" && today ? (
+            <span
+              className={cx(
+                "text-[13px]",
+                state === "stale" ? "font-semibold text-attention" : "text-muted",
+              )}
+            >
+              {balanceAge(account.balanceAsOf, today)}. Not updating.
+            </span>
+          ) : null}
         </span>
         <span className="flex flex-col items-end">
           <span className="font-semibold">{shown.amount}</span>
@@ -159,7 +278,7 @@ function AccountRow({
           </label>
         ) : null}
         {canImport ? (
-          <Button aria-expanded={importing} onClick={() => setImporting((open) => !open)}>
+          <Button aria-expanded={importing} onClick={onToggleImport}>
             {importing ? "Close" : "Import a statement"}
           </Button>
         ) : null}
@@ -233,6 +352,7 @@ function ImportStatement({ account, today }: { account: Account; today: string }
         <label className="flex flex-[1_1_260px] flex-col gap-1.5 font-semibold">
           Statement file
           <input
+            id={importFileId(account.id)}
             className="min-h-11 text-[13px] font-normal"
             type="file"
             name="file"
@@ -294,7 +414,7 @@ function AddAccount() {
   }
 
   return (
-    <Card label="Add an account">
+    <Card id="add-account" label="Add an account" className="scroll-mt-4">
       <H2 className="mb-1.5">Add an account</H2>
       <p className="m-0 pb-4 text-muted">Add it by hand, then import a statement into it.</p>
       <form onSubmit={submit} className="flex flex-wrap items-end gap-3">

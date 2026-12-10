@@ -422,6 +422,172 @@ describe("shortfall", () => {
   });
 });
 
+describe("a second income before payday (spec 14.3)", () => {
+  /** A weekly deposit of $600, expected tomorrow unless the dates say otherwise. */
+  const sideJob = (overrides: Partial<RecurringSeries> = {}) =>
+    pay({
+      merchant: "SIDE GIG",
+      amount: 60000,
+      interval: "weekly",
+      lastDate: "2026-12-03",
+      nextDate: "2026-12-10",
+      ...overrides,
+    });
+  /** Monthly pay, next due 2026-12-20, so the horizon is eleven days away. */
+  const monthlyPay = () =>
+    pay({ interval: "monthly", lastDate: "2026-11-20", nextDate: "2026-12-20" });
+  const rentTomorrow = () =>
+    series({
+      accountId: "chq",
+      merchant: "E-TRANSFER M PATEL",
+      kind: "bill",
+      amount: 150000,
+      lastDate: "2026-11-10",
+      nextDate: "2026-12-10",
+    });
+  const held: Account = { ...chequing, balance: 20000 };
+
+  test("is its own term, and part of spare", () => {
+    const result = project([pay(), sideJob()]);
+    expect(result.expectedIncome.map((i) => [i.label, i.date, i.amount])).toEqual([
+      ["Side Gig", "2026-12-10", 60000],
+    ]);
+    expect(result).toMatchObject({
+      expectedIncomeTotal: 60000,
+      leftToSpend: 280000,
+      spare: 280000,
+      lowestBeforeHorizon: 220000,
+      shortfall: false,
+    });
+  });
+
+  test("the main pay is never such a term, on time or late", () => {
+    expect(project([pay()]).expectedIncome).toEqual([]);
+    const late = project([pay({ lastDate: "2026-11-25", nextDate: "2026-12-09" })]);
+    expect(late).toMatchObject({ horizonReason: "payday_due", expectedIncomeTotal: 0 });
+    expect(late.expectedIncome).toEqual([]);
+  });
+
+  test("the larger deposit is the main pay, whichever comes first", () => {
+    // The $2,400 pay is due after the $3,000 one, so here it is the second income.
+    const larger = pay({ merchant: "BIG CO", amount: 300000, interval: "monthly" });
+    const result = project([larger, pay({ lastDate: "2026-11-26", nextDate: "2026-12-10" })]);
+    expect(result).toMatchObject({ horizon: "2026-12-27", incomeSeriesId: larger.id });
+    expect(result.expectedIncome.map((i) => [i.label, i.date])).toEqual([
+      ["Acme Widgets Ltd", "2026-12-10"],
+      ["Acme Widgets Ltd", "2026-12-24"],
+    ]);
+  });
+
+  test("every deposit expected before the horizon is a term; one on the horizon is not", () => {
+    // Weekly from Sunday 12-06: 12-13 counts, 12-20 is payday itself.
+    const result = project([
+      monthlyPay(),
+      sideJob({ lastDate: "2026-12-06", nextDate: "2026-12-13" }),
+    ]);
+    expect(result.horizon).toBe("2026-12-20");
+    expect(result.expectedIncome.map((i) => i.date)).toEqual(["2026-12-13"]);
+    expect(result.spare).toBe(220000 + 60000);
+  });
+
+  test.each([
+    ["due today", { lastDate: "2026-12-02", nextDate: "2026-12-09" }],
+    ["a day late", { lastDate: "2026-12-01", nextDate: "2026-12-08" }],
+  ])("one %s has not arrived, so it is in neither spare nor the test", (_name, dates) => {
+    const result = project([pay(), sideJob(dates), rentTomorrow()], [held]);
+    expect(result.expectedIncome).toEqual([]);
+    expect(result).toMatchObject({
+      spare: -130000,
+      lowestBeforeHorizon: -130000,
+      shortfall: true,
+    });
+    expect(headlineFor(result)).toMatchObject({ state: "short", shortBy: 130000 });
+    // The 30-day line still draws the deposit.
+    expect(result.lookAhead[0]).toMatchObject({
+      kind: "income",
+      date: TODAY,
+      overdue: dates.nextDate < TODAY,
+    });
+  });
+
+  test("a charge that falls before the deposit is still a shortfall, above a positive spare", () => {
+    // Rent tomorrow, the deposit next Tuesday, pay on the 20th.
+    const result = project(
+      [
+        monthlyPay(),
+        sideJob({ amount: 140000, lastDate: "2026-12-08", nextDate: "2026-12-15" }),
+        rentTomorrow(),
+      ],
+      [held],
+    );
+    expect(result).toMatchObject({
+      committedTotal: 150000,
+      expectedIncomeTotal: 140000,
+      spare: 10000,
+      lowestBeforeHorizon: -130000,
+      shortfall: true,
+    });
+  });
+
+  test("income Warren is not sure about is not a term", () => {
+    const unsure = sideJob({ confidence: "low", confirmed: false });
+    expect(project([pay(), unsure]).expectedIncome).toEqual([]);
+  });
+
+  test("a what-if purchase leaves the terms and spare alone", () => {
+    const result = projectCashFlow({
+      accounts: [chequing, card],
+      series: [pay(), sideJob()],
+      rates: [],
+      today: TODAY,
+      hypothetical: { date: TODAY, amount: 250000 },
+    });
+    expect(result).toMatchObject({ expectedIncomeTotal: 60000, spare: 280000, shortfall: true });
+    // Short on the day of the purchase; the deposit tomorrow comes too late for it.
+    expect(result.lowestBeforeHorizon).toBe(-30000);
+  });
+
+  test("covered is never said above a negative spare, and the terms always make spare", () => {
+    const days = ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-05", "2026-12-08"];
+    for (const balance of [-5000, 0, 20000, 100000, 300000]) {
+      for (const sideLast of days) {
+        for (const chargeLast of ["2026-11-08", "2026-11-09", "2026-11-10", "2026-11-14"]) {
+          for (const main of [pay(), monthlyPay(), pay({ lastDate: "2026-11-25" })]) {
+            for (const setAside of [0, 15000]) {
+              const result = projectCashFlow({
+                accounts: [{ ...chequing, balance }],
+                series: [
+                  main,
+                  sideJob({ lastDate: sideLast }),
+                  series({ accountId: "chq", kind: "bill", amount: 90000, lastDate: chargeLast }),
+                ],
+                rates: [],
+                today: TODAY,
+                setAside,
+              });
+              expect(result.spare).toBe(
+                result.spendableNow -
+                  result.committedTotal +
+                  result.expectedIncomeTotal -
+                  result.setAside,
+              );
+              expect(result.expectedIncomeTotal).toBe(
+                result.expectedIncome.reduce((sum, i) => sum + i.amount, 0),
+              );
+              expect(result.lowestBeforeHorizon).toBeLessThanOrEqual(result.spare);
+              if (!result.shortfall) expect(result.spare).toBeGreaterThanOrEqual(0);
+              for (const item of result.expectedIncome) {
+                expect(item.seriesId).not.toBe(result.incomeSeriesId);
+                expect(item.date > TODAY && item.date < result.horizon).toBe(true);
+              }
+            }
+          }
+        }
+      }
+    }
+  });
+});
+
 describe("upcomingOccurrences", () => {
   test("a charge on the 31st keeps its day after a short month", () => {
     const dates = upcomingOccurrences(

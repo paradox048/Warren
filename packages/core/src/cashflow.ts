@@ -50,19 +50,30 @@ export interface CashFlowProjection {
   /** Charges, bills and savings expected before the horizon. */
   readonly committed: readonly ProjectedItem[];
   readonly committedTotal: number;
-  /** Spendable now minus committed. Negative means a shortfall. */
+  /**
+   * Deposits from counted income other than the main pay, expected after today and
+   * before the horizon (spec 14.3). The main pay is never here: it is the horizon. A
+   * deposit due today or overdue is not here either, because it has not arrived.
+   */
+  readonly expectedIncome: readonly ProjectedItem[];
+  readonly expectedIncomeTotal: number;
+  /** Spendable now, minus committed, plus expected income. */
   readonly leftToSpend: number;
   /** Money the user has told Warren not to count (spec 14.5). */
   readonly setAside: number;
-  /** What the interface shows: left to spend minus what is set aside. */
+  /**
+   * What the interface shows: left to spend minus what is set aside. It is the balance
+   * the shortfall test ends on, so "covered" is never said above a negative spare.
+   */
   readonly spare: number;
   /** Everything expected in the next thirty days, in order, with a running balance. */
   readonly lookAhead: readonly ProjectedItem[];
   readonly lowestBalance: number;
   readonly lowestBalanceDate: IsoDate;
   /**
-   * The lowest balance before the horizon, after set-asides. Pay that is due today or
-   * overdue has not posted, so it is not credited against today's charges here.
+   * The lowest balance before the horizon, after set-asides. A deposit that is due today
+   * or overdue has not posted, so it is not credited here until it does. One expected
+   * on a later day is credited from that day.
    */
   readonly lowestBeforeHorizon: number;
   /** That balance goes below zero before the horizon. */
@@ -225,11 +236,12 @@ export function projectCashFlow(input: CashFlowInput): CashFlowProjection {
   let lowestBalance = balance;
   let lowestBalanceDate = today;
   let lowestBeforeHorizon = balance;
-  // The shortfall test, unlike the look-ahead line, does not let today's charges be paid
-  // from a deposit placed at today: that deposit is due or overdue and has not posted,
-  // so today's charges are measured against the money actually held. From tomorrow on
-  // the deposit is expected to have arrived and the two balances are the same.
-  let heldToday = balance;
+  // The shortfall test, unlike the look-ahead line, never counts a deposit placed at
+  // today: it is due or overdue and has not posted, so charges are measured against the
+  // money actually held until it shows up in the account. A deposit expected on a later
+  // day counts from that day. Spare follows the same rule, so without a what-if purchase
+  // the balance this test ends on is spare.
+  let tested = balance;
   const timeline: ProjectedItem[] = pending.map((entry) => {
     const { seriesId, label, kind, date, amount, overdue } = entry;
     const item = { seriesId, label, kind, date, amount, overdue };
@@ -238,9 +250,11 @@ export function projectCashFlow(input: CashFlowInput): CashFlowProjection {
       lowestBalance = balance;
       lowestBalanceDate = item.date;
     }
-    if (item.date === today && item.amount < 0) heldToday += item.amount;
-    const tested = item.date === today ? heldToday : balance;
-    if (item.date < horizon && tested < lowestBeforeHorizon) lowestBeforeHorizon = tested;
+    const unposted = item.kind === "income" && item.date === today;
+    if (item.date < horizon && !unposted) {
+      tested += item.amount;
+      if (tested < lowestBeforeHorizon) lowestBeforeHorizon = tested;
+    }
     return { ...item, balanceAfter: balance };
   });
 
@@ -248,6 +262,15 @@ export function projectCashFlow(input: CashFlowInput): CashFlowProjection {
     (item) => item.kind !== "income" && item.kind !== "hypothetical" && item.date < horizon,
   );
   const committedTotal = committed.reduce((total, item) => total - item.amount, 0);
+  const expectedIncome = timeline.filter(
+    (item) =>
+      item.kind === "income" &&
+      item.seriesId !== mainIncome?.id &&
+      item.date > today &&
+      item.date < horizon,
+  );
+  const expectedIncomeTotal = expectedIncome.reduce((total, item) => total + item.amount, 0);
+  const leftToSpend = spendableNow - committedTotal + expectedIncomeTotal;
 
   return {
     currency,
@@ -258,9 +281,11 @@ export function projectCashFlow(input: CashFlowInput): CashFlowProjection {
     incomeSeriesId,
     committed,
     committedTotal,
-    leftToSpend: spendableNow - committedTotal,
+    expectedIncome,
+    expectedIncomeTotal,
+    leftToSpend,
     setAside,
-    spare: spendableNow - committedTotal - setAside,
+    spare: leftToSpend - setAside,
     lookAhead: timeline.filter((item) => item.date < lookAheadEnd),
     lowestBalance,
     lowestBalanceDate,

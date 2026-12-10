@@ -1,5 +1,6 @@
 import { normaliseMerchant, type IsoDate } from "@warren/core";
 import {
+  advanceHistoryThrough,
   getAccount,
   insertNewTransactions,
   listConnections,
@@ -45,6 +46,13 @@ export class ImportError extends Error {
  * balance date and not after today. An older one is ignored, so importing an old
  * statement to fill in history never winds the balance back. New rows dated after the
  * balance date in force then move the balance, and its date, forward.
+ *
+ * History: a statement is the bank's full list up to its end, so the account's history
+ * is then known to be complete through that day, and "kept" can count the quiet days
+ * after the last row (spec 14.4). The end is the later of the closing-balance date the
+ * file itself states and its latest row, never after today, and it never moves the
+ * stored date back. A balance and date typed on the form play no part: they are the
+ * user's word about the balance, not the bank's about the transactions.
  */
 export async function importStatement(
   db: Executor,
@@ -76,6 +84,14 @@ export async function importStatement(
         source: "import" as const,
       })),
     );
+
+    const end = statement.rows.reduce<IsoDate | null>(
+      (latest, row) => (latest === null || row.date > latest ? row.date : latest),
+      statement.balance?.asOf ?? null,
+    );
+    if (end !== null) {
+      await advanceHistoryThrough(tx, userId, accountId, end > options.today ? options.today : end);
+    }
 
     const connection =
       account.connectionId === null

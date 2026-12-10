@@ -1,5 +1,6 @@
 import { normaliseMerchant, type IsoDate } from "@warren/core";
 import {
+  advanceHistoryThrough,
   deleteByProviderIds,
   FAILURES_BEFORE_ALERT,
   getConnectionForSync,
@@ -134,6 +135,10 @@ async function writeFetched(
         balance: raw.balance,
         balanceAsOf: raw.balanceAsOf,
       });
+      // The provider was asked for everything new today and every fetch succeeded, so
+      // the account's history is complete through today. Rolled back with the rest if
+      // the write fails.
+      await advanceHistoryThrough(tx, userId, account.id, deps.today);
       accountIdByProviderId.set(raw.providerAccountId, account.id);
     }
 

@@ -80,7 +80,8 @@ describe("signing in again after a disconnect", () => {
       expect(after.written.inserted).toEqual([]);
 
       const accounts = await listAccounts(tx, userId);
-      expect(accounts.map((a) => [a.name, a.balance])).toEqual([
+      // Made in one transaction, the two share a creation time, so their order is not fixed.
+      expect(accounts.map((a) => [a.name, a.balance]).sort()).toEqual([
         ["Everyday Chequing", 250000],
         ["Example Card", -80000],
       ]);

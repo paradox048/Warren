@@ -1,11 +1,17 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { Connection, ConnectionStatus, IsoDate } from "@warren/core";
+import type { Account, Connection, ConnectionStatus, IsoDate } from "@warren/core";
 import { useState } from "react";
 import { api, errorMessage, keys } from "@/lib/api";
 import { connectBank, connectBrokerage } from "@/lib/connect";
-import { onDay } from "@/lib/format";
+import {
+  connectionAnchor,
+  isBroken,
+  lastGotData,
+  waysForward,
+  whatHappened,
+} from "@/lib/connection-health";
 import { Button, Card, cx, H2 } from "./ui";
 
 const STATUS: Readonly<Record<ConnectionStatus, { label: string; tone: string }>> = {
@@ -15,28 +21,33 @@ const STATUS: Readonly<Record<ConnectionStatus, { label: string; tone: string }>
   disconnected: { label: "Disconnected", tone: "text-muted" },
 };
 
-/** The calendar day in Toronto of a moment. */
-const dayOf = (iso: string): IsoDate =>
-  new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Toronto",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date(iso));
+const linkLike =
+  "inline-flex min-h-11 items-center rounded-control border border-edge bg-surface px-4 font-semibold text-ink no-underline hover:border-ink hover:text-ink";
 
 /**
  * Direct connections to a bank or brokerage: their health, a refresh, signing in again
- * and disconnecting. Shown only when this installation has provider keys or the user
- * already has a connection.
+ * and disconnecting. A connection that is not bringing in data says what happened and
+ * when Warren last got data, and always offers a statement import beside any sign-in.
+ * Shown only when this installation has provider keys or the user already has a connection.
  */
-export function ConnectionsCard({ today }: { today: IsoDate | undefined }) {
+export function ConnectionsCard({
+  today,
+  accounts,
+  onImport,
+}: {
+  today: IsoDate | undefined;
+  accounts: readonly Account[];
+  /** Opens the statement import of one account and takes the user to it. */
+  onImport: (accountId: string) => void;
+}) {
   const queryClient = useQueryClient();
   const connections = useQuery({ queryKey: keys.connections, queryFn: api.connections.list });
   const [notice, setNotice] = useState<{ text: string; bad: boolean }>({ text: "", bad: false });
   const refreshAll = () => queryClient.invalidateQueries();
   const say = (text: string, bad = false) => setNotice({ text, bad });
-  const failed = (error: unknown) =>
-    say(error instanceof Error && !("status" in error) ? error.message : errorMessage(error), true);
+  const sentence = (error: unknown) =>
+    error instanceof Error && !("status" in error) ? error.message : errorMessage(error);
+  const failed = (error: unknown) => say(sentence(error), true);
 
   const connect = useMutation({
     mutationFn: async ({
@@ -57,7 +68,16 @@ export function ConnectionsCard({ today }: { today: IsoDate | undefined }) {
         say("Connected. Warren is fetching your accounts now; this can take a minute.");
       return refreshAll();
     },
-    onError: failed,
+    // A sign-in that will not start is never the end of the road.
+    onError: (error, { connectionId }) =>
+      say(
+        `${sentence(error)} ${
+          connectionId
+            ? "You can import a statement instead."
+            : "You can add the account by hand and import a statement instead."
+        }`,
+        true,
+      ),
   });
   const sync = useMutation({
     mutationFn: (id: string) => api.connections.sync(id),
@@ -74,7 +94,9 @@ export function ConnectionsCard({ today }: { today: IsoDate | undefined }) {
   const disconnect = useMutation({
     mutationFn: (id: string) => api.connections.remove(id),
     onSuccess: () => {
-      say("Disconnected. Your accounts and history are kept; nothing new will arrive.");
+      say(
+        "Disconnected. Your accounts and history are kept; nothing new will arrive. You can still import statements.",
+      );
       return refreshAll();
     },
     onError: failed,
@@ -92,41 +114,89 @@ export function ConnectionsCard({ today }: { today: IsoDate | undefined }) {
 
   const row = (connection: Connection) => {
     const status = STATUS[connection.status];
-    const usable = available.includes(connection.provider);
+    const ways = waysForward(connection, available);
+    const broken = isBroken(connection.status);
+    const happened = whatHappened(connection);
     const kind = connection.provider === "plaid" ? "plaid" : "snaptrade";
+    const under = accounts.filter((a) => a.connectionId === connection.id);
+    const [first] = under;
     return (
       <li
         key={connection.id}
-        className="n flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-line py-3.5 last:border-b-0"
+        id={connectionAnchor(connection.id)}
+        tabIndex={-1}
+        className="n flex scroll-mt-4 flex-col gap-3 border-b border-line py-4 last:border-b-0"
       >
-        <span className="flex min-w-0 flex-[1_1_220px] flex-col">
+        <div className="flex min-w-0 flex-col gap-1">
           <span className="font-semibold">{connection.institution}</span>
-          <span className="text-[13px] text-muted">
-            <span className={cx("font-semibold", status.tone)}>{status.label}</span>
-            {connection.lastSyncedAt && today
-              ? `. Last fetched ${onDay(dayOf(connection.lastSyncedAt), today)}`
-              : ""}
-          </span>
-        </span>
-        <span className="flex flex-wrap gap-2.5">
-          {connection.status === "needs_reconnect" || connection.status === "disconnected" ? (
+          <span className={cx("text-[13px] font-semibold", status.tone)}>{status.label}</span>
+          {happened ? <span className="max-w-[62ch]">{happened}</span> : null}
+          {today && (broken || connection.lastSyncedAt) ? (
+            <span className="text-[13px] text-muted">
+              {lastGotData(connection.lastSyncedAt, today)}
+            </span>
+          ) : null}
+          {ways.importOnly ? (
+            <span className="max-w-[62ch] text-[13px] text-muted">
+              Signing in from here is not set up on this server. Importing a statement keeps{" "}
+              {under.length === 1 ? "this account" : "these accounts"} up to date.
+            </span>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {ways.signIn ? (
             <Button
               variant="primary"
-              disabled={busy || !usable}
+              disabled={busy}
               aria-label={`Sign in to ${connection.institution} again`}
               onClick={() => connect.mutate({ kind, connectionId: connection.id })}
             >
               Sign in again
             </Button>
-          ) : (
+          ) : null}
+          {ways.refresh ? (
             <Button
-              disabled={busy || !usable}
+              disabled={busy}
               aria-label={`Refresh ${connection.institution} now`}
               onClick={() => sync.mutate(connection.id)}
             >
               Refresh now
             </Button>
-          )}
+          ) : null}
+          {ways.importStatement && under.length === 1 && first ? (
+            <Button
+              variant={ways.signIn ? "quiet" : "primary"}
+              aria-label={`Import a statement into ${first.name} instead`}
+              onClick={() => onImport(first.id)}
+            >
+              Import a statement instead
+            </Button>
+          ) : null}
+          {ways.importStatement && under.length > 1 ? (
+            <span
+              role="group"
+              aria-label={`Import a statement instead, for ${connection.institution}`}
+              className="flex flex-wrap items-center gap-2.5"
+            >
+              <span className="font-semibold">
+                {ways.signIn || ways.refresh ? "or import" : "Import"} a statement instead, into
+              </span>
+              {under.map((account) => (
+                <Button
+                  key={account.id}
+                  aria-label={`Import a statement into ${account.name}`}
+                  onClick={() => onImport(account.id)}
+                >
+                  {account.name}
+                </Button>
+              ))}
+            </span>
+          ) : null}
+          {ways.importStatement && under.length === 0 ? (
+            <a href="#add-account" className={linkLike}>
+              Add an account and import a statement instead
+            </a>
+          ) : null}
           {connection.status === "disconnected" ? null : (
             <Button
               disabled={busy}
@@ -136,25 +206,26 @@ export function ConnectionsCard({ today }: { today: IsoDate | undefined }) {
               Disconnect
             </Button>
           )}
-        </span>
+        </div>
       </li>
     );
   };
 
   return (
-    <Card label="Connections" className="flex flex-col gap-3">
+    <Card id="connections" label="Connections" className="flex scroll-mt-4 flex-col gap-3">
       <H2>Connections</H2>
       <p className="m-0 max-w-[62ch] text-muted">
         A connection fetches balances and transactions for you. It is read-only: Warren cannot move
         money. You sign in through Plaid (banks) or SnapTrade (brokerages), so Warren never sees or
-        stores your password.
+        stores your password. If a connection stops working, you can always import a statement
+        instead.
       </p>
       {rows.length > 0 ? <ul className="m-0 list-none p-0">{rows.map(row)}</ul> : null}
       {canBank || canBrokerage ? (
         <div className="flex flex-wrap gap-2.5">
           {canBank ? (
             <Button
-              variant="primary"
+              variant={rows.some((c) => isBroken(c.status)) ? "quiet" : "primary"}
               disabled={busy}
               onClick={() => connect.mutate({ kind: "plaid" })}
             >
@@ -163,7 +234,7 @@ export function ConnectionsCard({ today }: { today: IsoDate | undefined }) {
           ) : null}
           {canBrokerage ? (
             <Button
-              variant={canBank ? "quiet" : "primary"}
+              variant={canBank || rows.some((c) => isBroken(c.status)) ? "quiet" : "primary"}
               disabled={busy}
               onClick={() => connect.mutate({ kind: "snaptrade" })}
             >

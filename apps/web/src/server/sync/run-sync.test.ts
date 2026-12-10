@@ -87,7 +87,13 @@ describe("runSync", () => {
 
       const accounts = await listAccounts(tx, userId);
       expect(accounts).toMatchObject([
-        { name: "Chequing", balance: 250000, balanceAsOf: TODAY, connectionId },
+        {
+          name: "Chequing",
+          balance: 250000,
+          balanceAsOf: TODAY,
+          connectionId,
+          historyThrough: TODAY,
+        },
       ]);
       expect(await listAllTransactions(tx, userId)).toHaveLength(7);
       expect(
@@ -162,6 +168,33 @@ describe("runSync", () => {
         removed: 1,
       });
       expect(await listAllTransactions(tx, userId)).toHaveLength(6);
+    }));
+
+  test("each successful sync moves the day history is known through to the sync day, never back", () =>
+    withRollback(async (tx) => {
+      const { userId, connectionId, fake, deps } = await setUp(tx);
+      // The provider dates its balance days before the sync. That date is not the one used.
+      fake.accounts = [{ ...chequing, balanceAsOf: "2026-12-01" }];
+      fake.page(null, { added: history, removed: [], cursor: "c1", hasMore: false });
+      await runSync(tx, deps, userId, connectionId);
+      expect(await listAccounts(tx, userId)).toMatchObject([
+        { balanceAsOf: "2026-12-01", historyThrough: TODAY },
+      ]);
+
+      // A quiet day: nothing new, and the account is still known complete through it.
+      fake.page("c1", { added: [], removed: [], cursor: "c2", hasMore: false });
+      await runSync(tx, { ...deps, today: "2026-12-10" }, userId, connectionId);
+      expect(await listAccounts(tx, userId)).toMatchObject([{ historyThrough: "2026-12-10" }]);
+
+      // A failed sync proves nothing about the day it ran.
+      fake.failNext = new ProviderError("temporary", "INSTITUTION_DOWN", "Not answering.");
+      await runSync(tx, { ...deps, today: "2026-12-11" }, userId, connectionId);
+      expect(await listAccounts(tx, userId)).toMatchObject([{ historyThrough: "2026-12-10" }]);
+
+      // A run handed an earlier day (a delayed job) does not wind it back.
+      fake.page("c2", { added: [], removed: [], cursor: "c3", hasMore: false });
+      await runSync(tx, { ...deps, today: "2026-12-09" }, userId, connectionId);
+      expect(await listAccounts(tx, userId)).toMatchObject([{ historyThrough: "2026-12-10" }]);
     }));
 
   test("a provider error leaves the data untouched and records a plain reason", () =>
