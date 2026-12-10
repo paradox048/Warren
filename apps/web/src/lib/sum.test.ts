@@ -65,6 +65,14 @@ function cashFlow(
       lookAhead: [],
       lowestBalance: spare,
       lowestBalanceDate: TODAY,
+      outlook: {
+        state: spare < 0 ? "short" : "above_zero",
+        amount: Math.abs(spare),
+        date: TODAY,
+        unpostedTotal: 0,
+        unpostedCount: 0,
+        unpostedLabel: null,
+      },
       shortfall: spare < 0,
       chargesCounted: 0,
       awaitingReview: 0,
@@ -242,7 +250,7 @@ describe("a second income before the horizon", () => {
       "−$500.00 spoken for: Rent, tomorrow",
       "+$600.00 expected from Side Gig, Tuesday",
       "−$10.00 set aside by you",
-      "=$290.00 spare until Friday",
+      "=$290.00 spare until December 18",
     ]);
     expect(readBack(data)).toEqual({ total: 29000, result: 29000 });
   });

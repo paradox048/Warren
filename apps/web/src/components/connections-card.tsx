@@ -1,24 +1,27 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { Account, Connection, ConnectionStatus, IsoDate } from "@warren/core";
+import type { Account, Connection, IsoDate } from "@warren/core";
 import { useState } from "react";
 import { api, errorMessage, keys } from "@/lib/api";
 import { connectBank, connectBrokerage } from "@/lib/connect";
 import {
   connectionAnchor,
   isBroken,
+  isFetching,
   lastGotData,
+  statusLine,
   waysForward,
   whatHappened,
+  type StatusLine,
 } from "@/lib/connection-health";
 import { Button, Card, cx, H2 } from "./ui";
 
-const STATUS: Readonly<Record<ConnectionStatus, { label: string; tone: string }>> = {
-  healthy: { label: "Up to date", tone: "text-income" },
-  degraded: { label: "Having trouble", tone: "text-attention" },
-  needs_reconnect: { label: "Needs you to sign in again", tone: "text-shortfall" },
-  disconnected: { label: "Disconnected", tone: "text-muted" },
+const TONE: Readonly<Record<StatusLine["tone"], string>> = {
+  good: "text-income",
+  attention: "text-attention",
+  bad: "text-shortfall",
+  quiet: "text-muted",
 };
 
 const linkLike =
@@ -28,6 +31,8 @@ const linkLike =
  * Direct connections to a bank or brokerage: their health, a refresh, signing in again
  * and disconnecting. A connection that is not bringing in data says what happened and
  * when Warren last got data, and always offers a statement import beside any sign-in.
+ * That includes a connection that still reads as healthy but that this server has no
+ * keys to fetch from: it is never called up to date.
  * Shown only when this installation has provider keys or the user already has a connection.
  */
 export function ConnectionsCard({
@@ -113,13 +118,16 @@ export function ConnectionsCard({
   const busy = connect.isPending || sync.isPending || disconnect.isPending;
 
   const row = (connection: Connection) => {
-    const status = STATUS[connection.status];
+    const status = statusLine(connection, available, today);
     const ways = waysForward(connection, available);
-    const broken = isBroken(connection.status);
-    const happened = whatHappened(connection);
+    const fetching = isFetching(connection, available);
+    const happened = whatHappened(connection, available);
     const kind = connection.provider === "plaid" ? "plaid" : "snaptrade";
     const under = accounts.filter((a) => a.connectionId === connection.id);
     const [first] = under;
+    // A statement carries cash transactions. It cannot tell Warren what is held.
+    const investments =
+      connection.provider === "snaptrade" || under.some((a) => a.type === "investment");
     return (
       <li
         key={connection.id}
@@ -129,17 +137,25 @@ export function ConnectionsCard({
       >
         <div className="flex min-w-0 flex-col gap-1">
           <span className="font-semibold">{connection.institution}</span>
-          <span className={cx("text-[13px] font-semibold", status.tone)}>{status.label}</span>
+          <span className={cx("text-[13px] font-semibold", TONE[status.tone])}>{status.label}</span>
           {happened ? <span className="max-w-[62ch]">{happened}</span> : null}
-          {today && (broken || connection.lastSyncedAt) ? (
+          {today && (!fetching || connection.lastSyncedAt) ? (
             <span className="text-[13px] text-muted">
               {lastGotData(connection.lastSyncedAt, today)}
             </span>
           ) : null}
-          {ways.importOnly ? (
+          {ways.importOnly && connection.status === "disconnected" ? (
             <span className="max-w-[62ch] text-[13px] text-muted">
-              Signing in from here is not set up on this server. Importing a statement keeps{" "}
-              {under.length === 1 ? "this account" : "these accounts"} up to date.
+              Signing in again from here is not set up on this server.
+            </span>
+          ) : null}
+          {ways.importStatement && under.length > 0 ? (
+            <span className="max-w-[62ch] text-[13px] text-muted">
+              {investments
+                ? "A statement adds cash transactions only. It does not update holdings: they stay as they were when Warren last got data. Type the account's value when you import to keep that figure current."
+                : `Import a statement to bring ${
+                    under.length === 1 ? "this account" : "these accounts"
+                  } up to date.`}
             </span>
           ) : null}
         </div>

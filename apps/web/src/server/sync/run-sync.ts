@@ -1,11 +1,11 @@
 import { normaliseMerchant, type IsoDate } from "@warren/core";
 import {
-  advanceHistoryThrough,
   deleteByProviderIds,
   FAILURES_BEFORE_ALERT,
   getConnectionForSync,
   insertAlerts,
   insertNewTransactions,
+  recordHistory,
   recordSyncFailure,
   recordSyncSuccess,
   replaceHoldings,
@@ -100,8 +100,9 @@ export async function runSync(
     return recordFailure(db, deps, userId, connectionId, error, connection.consecutiveFailures);
   }
 
+  const fromTheStart = connection.cursor === null;
   const counts = await db
-    .transaction(async (tx) => writeFetched(tx, deps, userId, connectionId, fetched))
+    .transaction(async (tx) => writeFetched(tx, deps, userId, connectionId, fetched, fromTheStart))
     .catch((error: unknown) => {
       if (error instanceof DisconnectedMeanwhile) return null;
       throw error;
@@ -122,8 +123,18 @@ async function writeFetched(
   userId: string,
   connectionId: string,
   fetched: Fetched,
+  /** The provider was asked for everything it has, not for what changed since a cursor. */
+  fromTheStart: boolean,
 ): Promise<{ added: number; updated: number; skipped: number; removed: number }> {
   {
+    // The oldest transaction the provider sent for each account, today at the latest.
+    const earliest = new Map<string, IsoDate>();
+    for (const raw of fetched.added) {
+      const known = earliest.get(raw.providerAccountId);
+      if (raw.date <= deps.today && (known === undefined || raw.date < known)) {
+        earliest.set(raw.providerAccountId, raw.date);
+      }
+    }
     const accountIdByProviderId = new Map<string, string>();
     for (const raw of fetched.accounts) {
       const account = await upsertProviderAccount(tx, userId, connectionId, {
@@ -138,7 +149,21 @@ async function writeFetched(
       // The provider was asked for everything new today and every fetch succeeded, so
       // the account's history is complete through today. Rolled back with the rest if
       // the write fails.
-      await advanceHistoryThrough(tx, userId, account.id, deps.today);
+      //
+      // Where it is complete from: a sync that carries on from a cursor has everything
+      // since the sync before, so it extends the stretch already held. A sync from the
+      // start (the first, or the first after signing in again to a new connection) has
+      // only what the provider still keeps, which begins at the oldest transaction it
+      // sent; if that is later than where the held history stops, the days between were
+      // never fetched and the two stay apart. When such a sync sends nothing for the
+      // account, there is nothing to say a gap exists, and the stretch is extended.
+      const sent = earliest.get(raw.providerAccountId);
+      const held = account.historyThrough ?? null;
+      const from = (fromTheStart ? sent : undefined) ?? held ?? sent ?? deps.today;
+      await recordHistory(tx, userId, account.id, {
+        from: from > deps.today ? deps.today : from,
+        through: deps.today,
+      });
       accountIdByProviderId.set(raw.providerAccountId, account.id);
     }
 

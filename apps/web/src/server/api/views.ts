@@ -8,6 +8,7 @@ import {
   money,
   monthlyAmount,
   needsReview,
+  outlookFor,
   projectCashFlow,
   usualPace,
   yearlyAmount,
@@ -60,6 +61,7 @@ export function projectionView(projection: CashFlowProjection): ProjectionView {
     lookAhead: [...projection.lookAhead],
     lowestBalance: projection.lowestBalance,
     lowestBalanceDate: projection.lowestBalanceDate,
+    outlook: outlookFor(projection),
     shortfall: projection.shortfall,
     chargesCounted: projection.chargesCounted,
     awaitingReview: projection.awaitingReview,
@@ -67,18 +69,22 @@ export function projectionView(projection: CashFlowProjection): ProjectionView {
   };
 }
 
-/** Loads what a projection needs and runs it, optionally with a what-if purchase. */
+/**
+ * Loads what a projection needs and runs it, optionally with a what-if purchase. The
+ * transactions are part of it: they show when an expected deposit has already arrived.
+ */
 export async function loadProjection(
   db: Executor,
   userId: string,
   today: IsoDate,
   hypothetical?: Hypothetical,
 ) {
-  const [accounts, series, rates, setAsides] = await Promise.all([
+  const [accounts, series, rates, setAsides, transactions] = await Promise.all([
     listAccounts(db, userId),
     listSeries(db, userId),
     listRates(db),
     listOpenSetAsides(db, userId),
+    listAllTransactions(db, userId),
   ]);
   const projection = projectCashFlow({
     accounts,
@@ -87,9 +93,10 @@ export async function loadProjection(
     today,
     currency: DISPLAY_CURRENCY,
     setAside: setAsides.reduce((sum, s) => sum + s.amount, 0),
+    transactions,
     ...(hypothetical ? { hypothetical } : {}),
   });
-  return { accounts, series, rates, projection };
+  return { accounts, series, rates, transactions, projection };
 }
 
 /**
@@ -110,8 +117,7 @@ export async function cashFlowResponse(
   userId: string,
   today: IsoDate,
 ): Promise<CashFlowResponse> {
-  const { accounts, rates, projection } = await loadProjection(db, userId, today);
-  const transactions = await listAllTransactions(db, userId);
+  const { accounts, rates, transactions, projection } = await loadProjection(db, userId, today);
   const pace = unlessRateMissing(
     () =>
       usualPace({
@@ -189,8 +195,7 @@ export async function keptResponse(
   userId: string,
   today: IsoDate,
 ): Promise<KeptResponse> {
-  const { accounts, rates, projection } = await loadProjection(db, userId, today);
-  const transactions = await listAllTransactions(db, userId);
+  const { accounts, rates, transactions, projection } = await loadProjection(db, userId, today);
   const input = { transactions, accounts, incomeSeriesId: projection.incomeSeriesId, today };
   const periods = unlessRateMissing(
     () => keptByPeriod({ ...input, rates, currency: DISPLAY_CURRENCY }),

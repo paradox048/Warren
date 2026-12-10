@@ -1,12 +1,26 @@
-import { createConnection, decryptToken, getConnectionForSync, listConnections } from "@warren/db";
+import {
+  createAccount,
+  createConnection,
+  decryptToken,
+  encryptToken,
+  getConnectionForSync,
+  insertAlerts,
+  listAccounts,
+  listAlerts,
+  listConnections,
+  recordSyncFailure,
+  recordSyncSuccess,
+} from "@warren/db";
 import { FakeProvider, ProviderError, type ConnectionRef, type Provider } from "@warren/providers";
 import { afterEach, describe, expect, test } from "vitest";
+import * as importRoute from "@/app/api/v1/accounts/[id]/import/route";
 import * as connectionRoute from "@/app/api/v1/connections/[id]/route";
 import * as beginRoute from "@/app/api/v1/connections/begin/route";
 import * as completeRoute from "@/app/api/v1/connections/complete/route";
 import * as connectionsRoute from "@/app/api/v1/connections/route";
+import * as todayRoute from "@/app/api/v1/today/route";
 import { setProvidersForTests } from "../providers";
-import { apiTest } from "../testing/api";
+import { apiTest, TODAY } from "../testing/api";
 import { webhookRoute } from "./webhook";
 
 const KEY = Buffer.alloc(32, 7);
@@ -361,6 +375,98 @@ describe("connecting an institution", () => {
         status: "disconnected",
         accessTokenEnc: null,
       });
+    }),
+  );
+});
+
+describe("a connection the user has given up on, or the server cannot fetch from", () => {
+  test(
+    "disconnecting resolves the alerts that asked for that connection to be fixed",
+    apiTest(async (t) => {
+      scripted();
+      const connection = await createConnection(t.db, t.alice, {
+        provider: "plaid",
+        institution: "Maple Bank",
+        providerItemId: "item-1",
+        accessTokenEnc: encryptToken("access-old", KEY),
+      });
+      await recordSyncFailure(t.db, t.alice, connection.id, {
+        kind: "auth",
+        code: "LOGIN",
+        reason: "Sign in again.",
+      });
+      await insertAlerts(t.db, t.alice, [
+        {
+          type: "needs_reconnect",
+          connectionId: connection.id,
+          dedupeKey: `needs_reconnect:${connection.id}:`,
+          message: "A connection needs you to sign in again.",
+        },
+        { type: "shortfall", dedupeKey: "shortfall:2026-12-12", message: "Short before pay." },
+      ]);
+      const response = await t.call(
+        connectionRoute.DELETE,
+        "DELETE",
+        `/connections/${connection.id}`,
+        { params: { id: connection.id } },
+      );
+      expect(response.status).toBe(200);
+      // Home has nothing left to ask about the connection; the other alert is untouched.
+      expect((await listAlerts(t.db, t.alice)).map((a) => a.type)).toEqual(["shortfall"]);
+    }),
+  );
+
+  test(
+    "an import sets the balance under a healthy connection only when its provider has no keys here",
+    apiTest(async (t) => {
+      const connection = await createConnection(t.db, t.alice, {
+        provider: "plaid",
+        institution: "Maple Bank",
+        providerItemId: "item-1",
+        accessTokenEnc: "sealed",
+      });
+      await recordSyncSuccess(t.db, t.alice, connection.id, "c1");
+      const account = await createAccount(t.db, t.alice, {
+        connectionId: connection.id,
+        name: "Chequing",
+        type: "chequing",
+        currency: "CAD",
+        balance: 240000,
+        balanceAsOf: "2026-11-18",
+      });
+      const send = (day: string) => {
+        const form = new FormData();
+        form.set("file", new Blob([`2026-11-${day},CORNER SHOP,1.00,\n`]), "statement.csv");
+        form.set("balance", "5000");
+        form.set("balanceAsOf", TODAY);
+        return t.call(importRoute.POST, "POST", `/accounts/${account.id}/import`, {
+          params: { id: account.id },
+          form,
+        });
+      };
+
+      // Plaid is set up: the provider's balance stands.
+      scripted();
+      expect((await send("20")).status).toBe(200);
+      expect((await listAccounts(t.db, t.alice))[0]).toMatchObject({ balance: 240000 });
+
+      // The keys are gone. The connection still reads as healthy, and fetches nothing.
+      setProvidersForTests({ plaid: null, snaptrade: null });
+      expect((await send("21")).status).toBe(200);
+      expect((await listConnections(t.db, t.alice))[0]).toMatchObject({ status: "healthy" });
+      expect((await listAccounts(t.db, t.alice))[0]).toMatchObject({
+        balance: 5000,
+        balanceAsOf: TODAY,
+      });
+    }),
+  );
+
+  test(
+    "today's date is answered on its own, with nothing else to go wrong",
+    apiTest(async (t) => {
+      const response = await t.call(todayRoute.GET, "GET", "/today");
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ today: TODAY });
     }),
   );
 });

@@ -4,6 +4,7 @@ import {
   canonicalJson,
   createSnapTradeProvider,
   mapSnapTradeAccount,
+  mapSnapTradeCash,
   mapSnapTradePosition,
   registeredTypeFrom,
   signSnapTradeRequest,
@@ -97,7 +98,7 @@ describe("request signing", () => {
   test("every request carries the signature for exactly what was sent", async () => {
     const { provider, calls } = fakeSnapTrade({
       "GET /authorizations/auth-1": [{ id: "auth-1", disabled: false }],
-      "GET /accounts": [[]],
+      "GET /accounts/all": [{ results: [] }],
     });
     await provider.fetchAccounts(conn);
     for (const call of calls) {
@@ -253,6 +254,201 @@ describe("mapping", () => {
       currency: "USD",
     });
     expect(mapSnapTradePosition({ units: 1, price: 1 }, "a1", TODAY)).toBeNull();
+  });
+
+  test("an account in the current shape: display name, net value and top-level type", () => {
+    const current = {
+      kind: "account",
+      id: "11111111-1111-4111-8111-111111111111",
+      connection_id: "auth-1",
+      status: "open",
+      display_name: "Maple Self-Directed",
+      masked_account_number: "***4321",
+      institution_account_id: "inst-acct-1",
+      institution_id: "inst-1",
+      opening_date: "2021-03-01",
+      funding_date: null,
+      sync_status: { holdings: { initial_sync_completed: true } },
+      raw_type: "TFSA",
+      cash_or_margin: "cash",
+      is_paper: false,
+      net_value: { amount: "24310.55", currency: "CAD" },
+    };
+    expect(mapSnapTradeAccount(current, TODAY, "Maple Brokerage")).toEqual({
+      providerAccountId: "11111111-1111-4111-8111-111111111111",
+      name: "Maple Self-Directed",
+      type: "investment",
+      registeredType: "tfsa",
+      currency: "CAD",
+      balance: 2431055,
+      balanceAsOf: TODAY,
+    });
+    // No type code: the display name still says what the account is.
+    expect(
+      mapSnapTradeAccount({ ...current, raw_type: null, display_name: "Spousal RRSP" }, TODAY),
+    ).toMatchObject({ name: "Spousal RRSP", registeredType: "rrsp" });
+    // No net value yet: left out, not zero.
+    expect(mapSnapTradeAccount({ ...current, net_value: null }, TODAY)).toBeNull();
+  });
+
+  test("an account the brokerage gave no name is named after the brokerage", () => {
+    const unnamed = {
+      id: "a1",
+      connection_id: "auth-1",
+      display_name: null,
+      masked_account_number: "***4321",
+      raw_type: "FHSA",
+      net_value: { amount: "10.00", currency: "CAD" },
+    };
+    expect(mapSnapTradeAccount(unnamed, TODAY, "Maple Brokerage")).toMatchObject({
+      name: "Maple Brokerage ***4321",
+      registeredType: "fhsa",
+    });
+    expect(mapSnapTradeAccount(unnamed, TODAY)).toMatchObject({
+      name: "Brokerage account ***4321",
+    });
+    expect(
+      mapSnapTradeAccount({ ...unnamed, masked_account_number: null }, TODAY, "Maple Brokerage"),
+    ).toMatchObject({ name: "Maple Brokerage" });
+    // A name that is there is used as it is, without the number.
+    expect(
+      mapSnapTradeAccount({ ...unnamed, display_name: "Margin" }, TODAY, "Maple Brokerage"),
+    ).toMatchObject({ name: "Margin" });
+    // The brokerage's name is not read for the registered kind.
+    expect(mapSnapTradeAccount({ ...unnamed, raw_type: null }, TODAY, "TFSA Direct")).toMatchObject(
+      { registeredType: "none" },
+    );
+  });
+
+  test("money is worked out from the decimal digits, not in floating point", () => {
+    const position = (units: unknown, price: unknown) =>
+      mapSnapTradePosition({ instrument: { symbol: "ABC" }, units, price }, "a1", TODAY)?.value;
+    // 1.15 x 3 is 3.4499999999999997 in floating point, which would round down.
+    expect(position("1.15", "3")).toBe(345);
+    expect(position("0.1", "0.35")).toBe(4);
+    expect(position("3", "1.005")).toBe(302);
+    expect(position("1234567.891", "1000.01")).toBe(123458023668);
+    expect(position(1.15, 3)).toBe(345);
+    expect(position("1e2", "2.5")).toBe(25000);
+    expect(position("abc", "3")).toBeUndefined();
+    expect(position("", "3")).toBeUndefined();
+    expect(position("1,000", "3")).toBeUndefined();
+    expect(
+      mapSnapTradeAccount({ id: "a1", net_value: { amount: "1.005", currency: "CAD" } }, TODAY),
+    ).toMatchObject({ balance: 101 });
+    expect(
+      mapSnapTradeAccount({ id: "a1", net_value: { amount: "-250.10", currency: "CAD" } }, TODAY),
+    ).toMatchObject({ balance: -25010 });
+  });
+
+  test("a position in the current shape; a short one keeps its sign", () => {
+    const current = {
+      instrument: {
+        symbol: "XEQT",
+        description: "iShares Core Equity ETF Portfolio",
+        currency: "CAD",
+      },
+      units: "520",
+      price: "36.00",
+      currency: "CAD",
+      cost_basis: "31.2500",
+      cash_equivalent: false,
+    };
+    expect(mapSnapTradePosition(current, "a1", TODAY)).toEqual({
+      providerAccountId: "a1",
+      symbol: "XEQT",
+      name: "iShares Core Equity ETF Portfolio",
+      quantity: 520,
+      value: 1872000,
+      currency: "CAD",
+      asOf: TODAY,
+    });
+    expect(mapSnapTradePosition({ ...current, units: "-10.5" }, "a1", TODAY)).toMatchObject({
+      quantity: -10.5,
+      value: -37800,
+    });
+    expect(mapSnapTradePosition({ ...current, units: null }, "a1", TODAY)).toBeNull();
+    expect(mapSnapTradePosition({ ...current, price: null }, "a1", TODAY)).toBeNull();
+    // The position's own currency is the one its price is in.
+    expect(mapSnapTradePosition({ ...current, currency: "USD" }, "a1", TODAY)).toMatchObject({
+      currency: "USD",
+    });
+  });
+
+  test("cash becomes one row per currency, in the shapes Warren recognises", () => {
+    const usd = {
+      providerAccountId: "a1",
+      symbol: "USD",
+      name: "Cash",
+      quantity: 850,
+      value: 85000,
+      currency: "USD",
+      asOf: TODAY,
+    };
+    // A bare list, the currency as an object or as its code.
+    expect(
+      mapSnapTradeCash(
+        [
+          { currency: { id: "x", code: "USD", name: "US Dollar" }, cash: 850, buying_power: 1700 },
+          { currency: "cad", cash: "12.345" },
+        ],
+        "a1",
+        TODAY,
+      ),
+    ).toEqual([usd, { ...usd, symbol: "CAD", currency: "CAD", quantity: 12.345, value: 1235 }]);
+    // An object holding a cash list beside figures that are not cash.
+    expect(
+      mapSnapTradeCash(
+        {
+          total_value: { amount: "9999.00", currency: "CAD" },
+          buying_power: [{ currency: "USD", amount: "1700.00" }],
+          cash: [{ currency: "USD", amount: "850.00" }],
+        },
+        "a1",
+        TODAY,
+      ),
+    ).toEqual([usd]);
+    expect(mapSnapTradeCash({ results: [{ currency: "USD", cash: "850" }] }, "a1", TODAY)).toEqual([
+      usd,
+    ]);
+    expect(
+      mapSnapTradeCash({ balances: [{ cash: { amount: "850", currency: "USD" } }] }, "a1", TODAY),
+    ).toEqual([usd]);
+    // Money owed on margin stays negative; nothing at all is not a row.
+    expect(
+      mapSnapTradeCash(
+        [
+          { currency: "CAD", cash: "-40.10" },
+          { currency: "USD", cash: "0.00" },
+        ],
+        "a1",
+        TODAY,
+      ),
+    ).toMatchObject([{ symbol: "CAD", value: -4010 }]);
+  });
+
+  test("a cash reply Warren does not recognise gives no rows, never a guess", () => {
+    for (const unknown of [
+      null,
+      "850",
+      {},
+      { total: { amount: "9999.00", currency: "CAD" } },
+      { cash: "850.00" },
+      { cash: { amount: "850.00", currency: "USD" } },
+      // Outside a list called cash, a bare amount could be anything.
+      { results: [{ currency: "USD", amount: "850.00" }] },
+      [{ currency: "USD", buying_power: "1700" }],
+      [{ currency: "USD", cash: null }],
+      [{ currency: "US dollars", cash: "850" }],
+      [{ cash: "850" }],
+      // The same currency twice: which one is right is not known.
+      [
+        { currency: "USD", cash: "850" },
+        { currency: "USD", cash: "900" },
+      ],
+    ]) {
+      expect(mapSnapTradeCash(unknown, "a1", TODAY)).toEqual([]);
+    }
   });
 });
 
@@ -455,10 +651,70 @@ describe("fetching", () => {
     },
   ];
 
+  // The same three accounts as SnapTrade sends them now.
+  const current = {
+    results: [
+      {
+        id: "a1",
+        connection_id: "auth-1",
+        display_name: "Maple TFSA",
+        masked_account_number: "***0001",
+        raw_type: "TFSA",
+        net_value: { amount: "100.00", currency: "CAD" },
+      },
+      {
+        id: "a2",
+        connection_id: "auth-1",
+        display_name: null,
+        masked_account_number: "***0002",
+        raw_type: "Margin",
+        net_value: { amount: "50.00", currency: "USD" },
+      },
+      {
+        id: "b1",
+        connection_id: "auth-other",
+        display_name: "Elsewhere",
+        raw_type: "RRSP",
+        net_value: { amount: "9.00", currency: "CAD" },
+      },
+    ],
+  };
+  const healthy = {
+    id: "auth-1",
+    name: "Connection-1",
+    type: "read",
+    disabled: false,
+    disabled_date: null,
+    brokerage: { id: "br-1", slug: "MAPLE", name: "Maple", display_name: "Maple Brokerage" },
+  };
+  const noCash = { status: 404, body: { detail: "Not found", code: "1011" } };
+  const paths = (calls: Call[]) => calls.map((call) => `${call.method} ${call.path}`);
+
   test("only this connection's accounts are returned", async () => {
+    const { provider, calls } = fakeSnapTrade({
+      "GET /authorizations/auth-1": [healthy],
+      "GET /accounts/all": [current],
+    });
+    expect(
+      (await provider.fetchAccounts(conn)).map((a) => [
+        a.providerAccountId,
+        a.name,
+        a.registeredType,
+        a.balance,
+        a.currency,
+      ]),
+    ).toEqual([
+      ["a1", "Maple TFSA", "tfsa", 10000, "CAD"],
+      ["a2", "Maple Brokerage ***0002", "none", 5000, "USD"],
+    ]);
+    // Only addresses SnapTrade still serves.
+    expect(paths(calls)).toEqual(["GET /authorizations/auth-1", "GET /accounts/all"]);
+  });
+
+  test("accounts in the older shape, sent as a bare list, are still read", async () => {
     const { provider } = fakeSnapTrade({
       "GET /authorizations/auth-1": [{ id: "auth-1", disabled: false }],
-      "GET /accounts": [accounts],
+      "GET /accounts/all": [accounts],
     });
     expect(
       (await provider.fetchAccounts(conn)).map((a) => [
@@ -482,10 +738,70 @@ describe("fetching", () => {
     });
   });
 
-  test("holdings per account; empty positions are dropped", async () => {
+  test("holdings per account, with its cash; empty positions are dropped", async () => {
+    const { provider, calls } = fakeSnapTrade({
+      "GET /accounts/all": [current],
+      "GET /accounts/a1/positions/all": [
+        {
+          results: [
+            {
+              instrument: { symbol: "XEQT", description: "ETF", currency: "CAD" },
+              units: "10",
+              price: "30.00",
+              currency: "CAD",
+              cost_basis: "28.10",
+              cash_equivalent: false,
+            },
+            { instrument: { symbol: "SOLD" }, units: "0", price: "5.00", currency: "CAD" },
+            { instrument: { symbol: "SHRT" }, units: "-2", price: "5.00", currency: "CAD" },
+          ],
+          data_freshness: { as_of: "2026-12-10T14:00:00Z" },
+        },
+      ],
+      "GET /accounts/a1/balances/v2": [[{ currency: { code: "CAD" }, cash: "12.50" }]],
+      "GET /accounts/a2/positions/all": [
+        {
+          results: [
+            {
+              instrument: { symbol: "VTI", description: "ETF", currency: "USD" },
+              units: "2",
+              price: "100",
+              currency: "USD",
+            },
+          ],
+        },
+      ],
+      "GET /accounts/a2/balances/v2": [{ cash: [{ currency: "USD", amount: "850.00" }] }],
+    });
+    expect(
+      (await provider.fetchHoldings?.(conn))?.map((h) => [
+        h.providerAccountId,
+        h.symbol,
+        h.name,
+        h.quantity,
+        h.value,
+        h.currency,
+      ]),
+    ).toEqual([
+      ["a1", "XEQT", "ETF", 10, 30000, "CAD"],
+      ["a1", "SHRT", "SHRT", -2, -1000, "CAD"],
+      ["a1", "CAD", "Cash", 12.5, 1250, "CAD"],
+      ["a2", "VTI", "ETF", 2, 20000, "USD"],
+      ["a2", "USD", "Cash", 850, 85000, "USD"],
+    ]);
+    expect(paths(calls)).toEqual([
+      "GET /accounts/all",
+      "GET /accounts/a1/positions/all",
+      "GET /accounts/a1/balances/v2",
+      "GET /accounts/a2/positions/all",
+      "GET /accounts/a2/balances/v2",
+    ]);
+  });
+
+  test("positions in the older shape, sent as a bare list, are still read", async () => {
     const { provider } = fakeSnapTrade({
-      "GET /accounts": [accounts],
-      "GET /accounts/a1/positions": [
+      "GET /accounts/all": [accounts],
+      "GET /accounts/a1/positions/all": [
         [
           {
             symbol: { symbol: { symbol: "XEQT", description: "ETF", currency: { code: "CAD" } } },
@@ -495,17 +811,9 @@ describe("fetching", () => {
           { symbol: { symbol: { symbol: "SOLD" } }, units: 0, price: 5 },
         ],
       ],
-      "GET /accounts/a2/positions": [
-        {
-          results: [
-            {
-              instrument: { symbol: "VTI", description: "ETF", currency: "USD" },
-              units: "2",
-              price: "100",
-            },
-          ],
-        },
-      ],
+      "GET /accounts/a1/balances/v2": [noCash],
+      "GET /accounts/a2/positions/all": [{ positions: [] }],
+      "GET /accounts/a2/balances/v2": [noCash],
     });
     expect(
       (await provider.fetchHoldings?.(conn))?.map((h) => [
@@ -514,10 +822,63 @@ describe("fetching", () => {
         h.value,
         h.currency,
       ]),
-    ).toEqual([
-      ["a1", "XEQT", 30000, "CAD"],
-      ["a2", "VTI", 20000, "USD"],
-    ]);
+    ).toEqual([["a1", "XEQT", 30000, "CAD"]]);
+  });
+
+  test("when cash cannot be read, the positions are still returned", async () => {
+    const position = {
+      results: [{ instrument: { symbol: "XEQT" }, units: "10", price: "30", currency: "CAD" }],
+    };
+    for (const cash of [
+      noCash,
+      { status: 410, body: { detail: "This endpoint is no longer available for your account" } },
+      { status: 400, body: { detail: "Bad request" } },
+      { total: { amount: "9999.00", currency: "CAD" } },
+      { status: 200, body: null },
+    ]) {
+      const { provider } = fakeSnapTrade({
+        "GET /accounts/all": [{ results: [current.results[0]] }],
+        "GET /accounts/a1/positions/all": [position],
+        "GET /accounts/a1/balances/v2": [cash],
+      });
+      expect((await provider.fetchHoldings?.(conn))?.map((h) => h.symbol)).toEqual(["XEQT"]);
+    }
+    // Trouble that is not about cash is still reported.
+    for (const [status, kind] of [
+      [503, "temporary"],
+      [429, "temporary"],
+      [402, "auth"],
+    ] as const) {
+      const { provider } = fakeSnapTrade({
+        "GET /accounts/all": [{ results: [current.results[0]] }],
+        "GET /accounts/a1/positions/all": [position],
+        "GET /accounts/a1/balances/v2": [{ status, body: {} }],
+      });
+      await expect(provider.fetchHoldings?.(conn)).rejects.toMatchObject({ kind });
+    }
+  });
+
+  test("an address SnapTrade has retired is said plainly, and is not a sign-in problem", async () => {
+    const retired = {
+      status: 410,
+      body: { detail: "This endpoint is no longer available for your account", code: "1234" },
+    };
+    const reason = "SnapTrade has retired the address Warren used. Warren needs an update.";
+    const listing = fakeSnapTrade({
+      "GET /authorizations/auth-1": [healthy],
+      "GET /accounts/all": [retired],
+    });
+    const error = (await listing.provider.fetchAccounts(conn).catch((e: unknown) => e)) as Error;
+    expect(error).toMatchObject({ kind: "temporary", code: "ENDPOINT_RETIRED", reason });
+    expect(error.message).not.toMatch(/sign in|connect again|try again/i);
+    const positions = fakeSnapTrade({
+      "GET /accounts/all": [current],
+      "GET /accounts/a1/positions/all": [retired],
+    });
+    await expect(positions.provider.fetchHoldings?.(conn)).rejects.toMatchObject({
+      code: "ENDPOINT_RETIRED",
+      reason,
+    });
   });
 
   test("a brokerage contributes no transactions", async () => {
@@ -534,8 +895,14 @@ describe("fetching", () => {
   test("an account with no balance yet is left out of the sync", async () => {
     const { provider } = fakeSnapTrade({
       "GET /authorizations/auth-1": [{ id: "auth-1", disabled: false }],
-      "GET /accounts": [
-        [{ id: "a1", brokerage_authorization: "auth-1", balance: { total: null } }, accounts[1]],
+      "GET /accounts/all": [
+        {
+          results: [
+            { id: "a1", connection_id: "auth-1", display_name: "Maple TFSA", net_value: null },
+            { id: "a0", brokerage_authorization: "auth-1", balance: { total: null } },
+            current.results[1],
+          ],
+        },
       ],
     });
     expect((await provider.fetchAccounts(conn)).map((a) => a.providerAccountId)).toEqual(["a2"]);
@@ -543,13 +910,15 @@ describe("fetching", () => {
 
   test("a holding with no price is left out", async () => {
     const { provider } = fakeSnapTrade({
-      "GET /accounts": [[accounts[0]]],
-      "GET /accounts/a1/positions": [
+      "GET /accounts/all": [[accounts[0]]],
+      "GET /accounts/a1/positions/all": [
         [
           { symbol: { symbol: { symbol: "XEQT" } }, units: 10, price: 30 },
           { symbol: { symbol: { symbol: "NOQUOTE" } }, units: 4, price: null },
+          { instrument: { symbol: "NOUNITS" }, units: null, price: "4.00" },
         ],
       ],
+      "GET /accounts/a1/balances/v2": [noCash],
     });
     expect((await provider.fetchHoldings?.(conn))?.map((h) => h.symbol)).toEqual(["XEQT"]);
   });
@@ -561,8 +930,8 @@ describe("fetching", () => {
     expect(error).toMatchObject({ kind: "auth", code: "1011" });
     expect(error.message).toBe("This brokerage connection no longer exists. Connect it again.");
     const holdings = fakeSnapTrade({
-      "GET /accounts": [[accounts[0]]],
-      "GET /accounts/a1/positions": [gone],
+      "GET /accounts/all": [[accounts[0]]],
+      "GET /accounts/a1/positions/all": [gone],
     });
     await expect(holdings.provider.fetchHoldings?.(conn)).rejects.toMatchObject({ kind: "auth" });
   });
@@ -625,38 +994,37 @@ describe("fetching", () => {
 });
 
 describe("disconnecting", () => {
-  test("deletes the authorization; an empty 204 reply is success", async () => {
+  test("deletes the connection; an empty 204 reply is success", async () => {
     const { provider, calls } = fakeSnapTrade({
-      "DELETE /authorizations/auth-1": [{ status: 204, body: null }],
+      "DELETE /connection/auth-1": [{ status: 204, body: null }],
     });
     await expect(provider.remove(conn)).resolves.toBeUndefined();
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatchObject({ method: "DELETE", path: "/authorizations/auth-1" });
+    expect(calls[0]).toMatchObject({ method: "DELETE", path: "/connection/auth-1" });
     expect(calls[0]?.query.get("userId")).toBe("warren-user-1");
     expect(calls[0]?.signature).toBe(
-      signSnapTradeRequest(
-        KEY,
-        "/authorizations/auth-1",
-        calls[0]?.query.toString() ?? "",
-        undefined,
-      ),
+      signSnapTradeRequest(KEY, "/connection/auth-1", calls[0]?.query.toString() ?? "", undefined),
     );
   });
 
   test("a reply with a body, and one already removed, also count as done", async () => {
-    const ok = fakeSnapTrade({ "DELETE /authorizations/auth-1": [{ detail: "queued" }] });
+    const ok = fakeSnapTrade({
+      "DELETE /connection/auth-1": [
+        { detail: "Connection queued for deletion", connection_id: "auth-1" },
+      ],
+    });
     await expect(ok.provider.remove(conn)).resolves.toBeUndefined();
     const gone = fakeSnapTrade({
-      "DELETE /authorizations/auth-1": [{ status: 404, body: { code: "1011" } }],
+      "DELETE /connection/auth-1": [{ status: 404, body: { code: "1011" } }],
     });
     await expect(gone.provider.remove(conn)).resolves.toBeUndefined();
   });
 
   test("when SnapTrade could not be told, the caller hears about it", async () => {
-    const down = fakeSnapTrade({ "DELETE /authorizations/auth-1": [{ status: 503, body: {} }] });
+    const down = fakeSnapTrade({ "DELETE /connection/auth-1": [{ status: 503, body: {} }] });
     await expect(down.provider.remove(conn)).rejects.toMatchObject({ kind: "temporary" });
     const unsigned = fakeSnapTrade({
-      "DELETE /authorizations/auth-1": [
+      "DELETE /connection/auth-1": [
         { status: 401, body: { detail: "Unable to verify signature sent", code: "1076" } },
       ],
     });

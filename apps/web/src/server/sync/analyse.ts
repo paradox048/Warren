@@ -69,6 +69,8 @@ export async function analyse(
         rates: await listRates(tx),
         today,
         setAside,
+        // So a deposit that arrived early is not expected a second time, as on Home.
+        transactions: await listAllTransactions(tx, userId),
       });
       const alert = shortfallAlert(projection);
       await resolveAlerts(tx, userId, SHORTFALL_KEY_PREFIX, alert?.dedupeKey);

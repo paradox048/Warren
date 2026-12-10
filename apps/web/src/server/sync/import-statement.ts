@@ -1,9 +1,9 @@
-import { normaliseMerchant, type IsoDate } from "@warren/core";
+import { normaliseMerchant, type IsoDate, type Source } from "@warren/core";
 import {
-  advanceHistoryThrough,
   getAccount,
   insertNewTransactions,
   listConnections,
+  recordHistory,
   saveSnapshot,
   updateAccount,
   type Executor,
@@ -16,6 +16,12 @@ export interface ImportOptions {
   /** The account's balance as the user entered it on the form, signed as stored. */
   readonly balance?: number;
   readonly balanceAsOf?: IsoDate;
+  /**
+   * The providers this server can fetch from (those with keys set). A connection to any
+   * other provider brings in nothing here, whatever its stored status says. Left out,
+   * every provider is taken to be working.
+   */
+  readonly available?: readonly Source[];
 }
 
 export interface ImportResult {
@@ -41,18 +47,27 @@ export class ImportError extends Error {
  * then runs the analysis (spec 13.4). The file itself is never stored.
  *
  * Balance: where a provider keeps the account up to date, its balance wins and the file
- * changes nothing. Otherwise a balance from the form, or failing that the file, replaces
+ * changes nothing. A provider keeps it up to date only while the connection is healthy
+ * and this server can fetch from that provider at all: a connection whose keys are gone
+ * stays "healthy" for ever and updates nothing, so the import must be allowed to.
+ * Otherwise a balance from the form, or failing that the file, replaces
  * the stored one only when it is at least as recent: its date is on or after the stored
  * balance date and not after today. An older one is ignored, so importing an old
  * statement to fill in history never winds the balance back. New rows dated after the
  * balance date in force then move the balance, and its date, forward.
  *
- * History: a statement is the bank's full list up to its end, so the account's history
- * is then known to be complete through that day, and "kept" can count the quiet days
- * after the last row (spec 14.4). The end is the later of the closing-balance date the
- * file itself states and its latest row, never after today, and it never moves the
- * stored date back. A balance and date typed on the form play no part: they are the
- * user's word about the balance, not the bank's about the transactions.
+ * History: a statement is the bank's full list for the days it covers, and for no
+ * others. Those days run from the start to the end of the transaction range the file
+ * itself states (OFX DTSTART and DTEND), widened to its first and last row; a file that
+ * states no range (a CSV) covers its first row to its last. Never after today. The
+ * range is recorded, and `recordHistory` joins it to what is already held only where the
+ * two touch, so "kept" counts quiet days inside a statement (spec 14.4) but never the
+ * days between two statements that nobody imported.
+ *
+ * The date of the file's balance plays no part: for a download of a chosen range it is
+ * the day of the download, not the end of the list. Nor do a balance and date typed on
+ * the form: they are the user's word about the balance, not the bank's about the
+ * transactions.
  */
 export async function importStatement(
   db: Executor,
@@ -85,19 +100,17 @@ export async function importStatement(
       })),
     );
 
-    const end = statement.rows.reduce<IsoDate | null>(
-      (latest, row) => (latest === null || row.date > latest ? row.date : latest),
-      statement.balance?.asOf ?? null,
-    );
-    if (end !== null) {
-      await advanceHistoryThrough(tx, userId, accountId, end > options.today ? options.today : end);
-    }
+    const covered = coveredDays(statement, options.today);
+    if (covered !== null) await recordHistory(tx, userId, accountId, covered);
 
     const connection =
       account.connectionId === null
         ? null
         : ((await listConnections(tx, userId)).find((c) => c.id === account.connectionId) ?? null);
-    if (connection?.status !== "healthy") {
+    const providerKeepsIt =
+      connection?.status === "healthy" &&
+      (options.available === undefined || options.available.includes(connection.provider));
+    if (!providerKeepsIt) {
       const stored = account.balanceAsOf;
       const offered =
         options.balance !== undefined && options.balanceAsOf !== undefined
@@ -138,4 +151,23 @@ export async function importStatement(
 
   await analyse(db, userId, options.today);
   return result;
+}
+
+/**
+ * The days a statement proves the account's transactions for, first and last included.
+ * Null when it proves nothing: no rows and no stated range, or all of it after today.
+ */
+function coveredDays(
+  statement: ParsedStatement,
+  today: IsoDate,
+): { from: IsoDate; through: IsoDate } | null {
+  let from = statement.period.start;
+  let through = statement.period.end;
+  for (const row of statement.rows) {
+    if (from === null || row.date < from) from = row.date;
+    if (through === null || row.date > through) through = row.date;
+  }
+  if (from === null || through === null) return null;
+  if (through > today) through = today;
+  return from > through ? null : { from, through };
 }

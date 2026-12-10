@@ -9,6 +9,7 @@ import {
   listRates,
   listSeries,
   listSnapshots,
+  recordHistory,
   recordSyncFailure,
   saveRates,
   type Executor,
@@ -230,6 +231,44 @@ describe("importStatement", () => {
       expect((await listAccounts(tx, userId))[0]).toMatchObject({ balance: 5000 });
     }));
 
+  test("a healthy connection keeps its balance, unless this server cannot fetch from it", () =>
+    withRollback(async (tx) => {
+      const userId = await createTestUser(tx);
+      const connection = await createConnection(tx, userId, {
+        provider: "plaid",
+        institution: "Fake Bank",
+      });
+      const account = await createAccount(tx, userId, {
+        connectionId: connection.id,
+        name: "Chequing",
+        type: "chequing",
+        currency: "CAD",
+        balance: 240000,
+        balanceAsOf: "2026-11-18",
+      });
+      const typed = { today: TODAY, balance: 5000, balanceAsOf: TODAY };
+      const file = (day: string) => parse(`2026-11-${day},X,1.00,\n`);
+
+      // The provider is fetching: its balance wins.
+      await importStatement(tx, userId, account.id, file("20"), {
+        ...typed,
+        available: ["plaid", "snaptrade"],
+      });
+      expect((await listAccounts(tx, userId))[0]).toMatchObject({
+        balance: 240000,
+        balanceAsOf: "2026-11-18",
+      });
+      // The keys are gone. The connection still reads as healthy and fetches nothing.
+      await importStatement(tx, userId, account.id, file("21"), {
+        ...typed,
+        available: ["snaptrade"],
+      });
+      expect((await listAccounts(tx, userId))[0]).toMatchObject({
+        balance: 5000,
+        balanceAsOf: TODAY,
+      });
+    }));
+
   test("a statement in another currency is refused and nothing is written", () =>
     withRollback(async (tx) => {
       const userId = await createTestUser(tx);
@@ -262,19 +301,30 @@ describe("importStatement", () => {
     }));
 });
 
-describe("how far an import says the account's history runs", () => {
-  const ofx = (asOf: string, rows: [string, string, string][]) =>
+describe("which days an import says the account's history covers", () => {
+  /**
+   * An OFX file. `range` is the DTSTART and DTEND of its transaction list, when it has
+   * one. `asOf` is the date of its balance, which is the day of the download.
+   */
+  const ofx = (
+    range: [string, string] | null,
+    rows: [string, string, string][],
+    asOf = "20261209",
+  ) =>
     parse(
-      `<OFX><STMTRS><CURDEF>CAD<BANKTRANLIST>${rows
+      `<OFX><STMTRS><CURDEF>CAD<BANKTRANLIST>${
+        range ? `<DTSTART>${range[0]}<DTEND>${range[1]}` : ""
+      }${rows
         .map(([d, a, name]) => `<STMTTRN><DTPOSTED>${d}<TRNAMT>${a}<NAME>${name}</STMTTRN>`)
         .join("")}</BANKTRANLIST><LEDGERBAL><BALAMT>0.00<DTASOF>${asOf}</LEDGERBAL></STMTRS></OFX>`,
     );
   const visa = (tx: Executor, userId: string) =>
     createAccount(tx, userId, { name: "Visa", type: "credit", currency: "CAD" });
-  const historyThrough = async (tx: Executor, userId: string) =>
-    (await listAccounts(tx, userId)).map((a) => a.historyThrough);
+  const history = async (tx: Executor, userId: string) =>
+    (await listAccounts(tx, userId)).map((a) => [a.historyFrom, a.historyThrough]);
+  const shop = (date: string): [string, string, string] => [date, "-50.00", "CORNER SHOP"];
 
-  test("a new account, and one whose balance was typed in, has no such day", () =>
+  test("a new account, and one whose balance was typed in, has no such days", () =>
     withRollback(async (tx) => {
       const userId = await createTestUser(tx);
       await createAccount(tx, userId, {
@@ -284,19 +334,40 @@ describe("how far an import says the account's history runs", () => {
         balance: 5000,
         balanceAsOf: TODAY,
       });
-      expect(await historyThrough(tx, userId)).toEqual([null]);
+      expect(await history(tx, userId)).toEqual([[null, null]]);
     }));
 
-  test("a statement that states its closing date covers the quiet days up to it", () =>
+  test("a statement that states its range covers the quiet days at both ends of it", () =>
     withRollback(async (tx) => {
       const userId = await createTestUser(tx);
       const account = await visa(tx, userId);
-      const file = ofx("20261130", [["20261118", "-50.00", "CORNER SHOP"]]);
+      const file = ofx(["20261101", "20261130"], [shop("20261118")]);
       await importStatement(tx, userId, account.id, file, { today: TODAY });
-      expect(await historyThrough(tx, userId)).toEqual(["2026-11-30"]);
+      expect(await history(tx, userId)).toEqual([["2026-11-01", "2026-11-30"]]);
     }));
 
-  test("a file with no closing date runs to its latest row, whatever the form says", () =>
+  test("the date of the file's balance is not the end of its transactions", () =>
+    withRollback(async (tx) => {
+      const userId = await createTestUser(tx);
+      const account = await visa(tx, userId);
+      // October's activity, downloaded on 2026-12-09 with that day's balance.
+      const october = ofx(["20261001", "20261031"], [shop("20261029")], "20261209");
+      await importStatement(tx, userId, account.id, october, { today: TODAY });
+      expect(await listAccounts(tx, userId)).toMatchObject([
+        { balanceAsOf: "2026-12-09", historyFrom: "2026-10-01", historyThrough: "2026-10-31" },
+      ]);
+      // The same with no range stated: only the rows themselves are known.
+      const other = await visa(tx, userId);
+      await importStatement(tx, userId, other.id, ofx(null, [shop("20261029")], "20261209"), {
+        today: TODAY,
+      });
+      expect((await listAccounts(tx, userId)).find((a) => a.id === other.id)).toMatchObject({
+        historyFrom: "2026-10-29",
+        historyThrough: "2026-10-29",
+      });
+    }));
+
+  test("a file with no stated range runs from its first row to its last, whatever the form says", () =>
     withRollback(async (tx) => {
       const userId = await createTestUser(tx);
       const account = await visa(tx, userId);
@@ -307,51 +378,97 @@ describe("how far an import says the account's history runs", () => {
         balanceAsOf: TODAY,
       });
       expect(await listAccounts(tx, userId)).toMatchObject([
-        { balanceAsOf: TODAY, historyThrough: "2026-11-18" },
+        { balanceAsOf: TODAY, historyFrom: "2026-11-02", historyThrough: "2026-11-18" },
       ]);
     }));
 
-  test("a row later than the closing date counts, and the same file again changes nothing", () =>
+  test("a row outside the stated range counts, and the same file again changes nothing", () =>
     withRollback(async (tx) => {
       const userId = await createTestUser(tx);
       const account = await visa(tx, userId);
-      const file = ofx("20261130", [["20261202", "-50.00", "CORNER SHOP"]]);
+      const file = ofx(["20261101", "20261130"], [shop("20261030"), shop("20261202")]);
       await importStatement(tx, userId, account.id, file, { today: TODAY });
       await importStatement(tx, userId, account.id, file, { today: TODAY });
-      expect(await historyThrough(tx, userId)).toEqual(["2026-12-02"]);
+      expect(await history(tx, userId)).toEqual([["2026-10-30", "2026-12-02"]]);
     }));
 
-  test("an older statement imported afterwards never moves the day back", () =>
+  test("statements that follow on from each other join into one stretch", () =>
     withRollback(async (tx) => {
       const userId = await createTestUser(tx);
       const account = await visa(tx, userId);
-      const november = ofx("20261130", [["20261118", "-50.00", "CORNER SHOP"]]);
-      const october = ofx("20261031", [["20261015", "-40.00", "CORNER SHOP"]]);
+      const november = ofx(["20261101", "20261130"], [shop("20261118")]);
+      const october = ofx(["20261001", "20261031"], [shop("20261015")]);
       await importStatement(tx, userId, account.id, november, { today: TODAY });
+      // The older one afterwards: the end does not move back, and the start moves out.
       await importStatement(tx, userId, account.id, october, { today: TODAY });
-      expect(await historyThrough(tx, userId)).toEqual(["2026-11-30"]);
+      expect(await history(tx, userId)).toEqual([["2026-10-01", "2026-11-30"]]);
     }));
 
-  test("a statement dated after today is taken to run to today", () =>
+  test("a statement that does not join what is held leaves the months between uncovered", () =>
     withRollback(async (tx) => {
       const userId = await createTestUser(tx);
       const account = await visa(tx, userId);
-      const file = ofx("20261231", [["20261118", "-50.00", "CORNER SHOP"]]);
-      await importStatement(tx, userId, account.id, file, { today: TODAY });
-      expect(await historyThrough(tx, userId)).toEqual([TODAY]);
+      const september = ofx(["20260901", "20260930"], [shop("20260903")]);
+      const december = ofx(["20261201", "20261209"], [shop("20261202")]);
+      await importStatement(tx, userId, account.id, september, { today: TODAY });
+      await importStatement(tx, userId, account.id, december, { today: TODAY });
+      // September's rows are still stored, but the history "kept" may use starts in December.
+      expect(await listAllTransactions(tx, userId)).toHaveLength(2);
+      expect(await history(tx, userId)).toEqual([["2026-12-01", "2026-12-09"]]);
+
+      // The months between, imported last: all three join.
+      const between = ofx(["20261001", "20261130"], [shop("20261015")]);
+      await importStatement(tx, userId, account.id, between, { today: TODAY });
+      expect(await history(tx, userId)).toEqual([["2026-09-01", "2026-12-09"]]);
     }));
 
-  test("a statement with no rows and no closing date says nothing", () =>
+  test("two exports with no stated range join only when their rows overlap", () =>
+    withRollback(async (tx) => {
+      const userId = await createTestUser(tx);
+      const account = await visa(tx, userId);
+      const csv = (...dates: string[]) =>
+        parse(dates.map((d) => `${d},CORNER SHOP,50.00,\n`).join(""));
+      await importStatement(tx, userId, account.id, csv("2026-09-03", "2026-09-28"), {
+        today: TODAY,
+      });
+      // Nothing says the days from 2026-09-29 to 2026-10-01 were in either export.
+      await importStatement(tx, userId, account.id, csv("2026-10-02", "2026-10-30"), {
+        today: TODAY,
+      });
+      expect(await history(tx, userId)).toEqual([["2026-10-02", "2026-10-30"]]);
+      // An export that starts on a day already held does join.
+      await importStatement(tx, userId, account.id, csv("2026-09-28", "2026-10-02"), {
+        today: TODAY,
+      });
+      expect(await history(tx, userId)).toEqual([["2026-09-03", "2026-10-30"]]);
+    }));
+
+  test("a statement that runs past today is taken to run to today", () =>
+    withRollback(async (tx) => {
+      const userId = await createTestUser(tx);
+      const account = await visa(tx, userId);
+      const file = ofx(["20261101", "20261231"], [shop("20261118")]);
+      await importStatement(tx, userId, account.id, file, { today: TODAY });
+      expect(await history(tx, userId)).toEqual([["2026-11-01", TODAY]]);
+    }));
+
+  test("a statement with no rows and no stated range says nothing", () =>
     withRollback(async (tx) => {
       const userId = await createTestUser(tx);
       const account = await visa(tx, userId);
       // The parsers refuse an empty file; the engine is held to the same rule on its own.
-      const empty = { format: "ofx" as const, rows: [], currency: null, balance: null };
+      const empty = {
+        format: "ofx" as const,
+        rows: [],
+        currency: null,
+        balance: { amount: 0, asOf: TODAY },
+        period: { start: null, end: null },
+      };
       await importStatement(tx, userId, account.id, empty, { today: TODAY });
-      expect(await historyThrough(tx, userId)).toEqual([null]);
+      expect(await history(tx, userId)).toEqual([[null, null]]);
     }));
 
-  test("an import into an account whose connection is broken moves the day forward too", () =>
+  test("an import into an account whose connection is broken joins what the last sync held", () =>
     withRollback(async (tx) => {
       const userId = await createTestUser(tx);
       const connection = await createConnection(tx, userId, {
@@ -368,11 +485,12 @@ describe("how far an import says the account's history runs", () => {
         name: "Visa",
         type: "credit",
         currency: "CAD",
-        historyThrough: "2026-11-01",
       });
-      const file = ofx("20261130", [["20261118", "-50.00", "CORNER SHOP"]]);
+      // Synced from 2026-09-01 until the sign-in expired on 2026-11-01.
+      await recordHistory(tx, userId, account.id, { from: "2026-09-01", through: "2026-11-01" });
+      const file = ofx(["20261101", "20261130"], [shop("20261118")]);
       await importStatement(tx, userId, account.id, file, { today: TODAY });
-      expect(await historyThrough(tx, userId)).toEqual(["2026-11-30"]);
+      expect(await history(tx, userId)).toEqual([["2026-09-01", "2026-11-30"]]);
     }));
 
   test("a household kept by statements alone sees its newest pay period once the statement covers it", () =>
@@ -393,13 +511,10 @@ describe("how far an import says the account's history runs", () => {
         tx,
         userId,
         chequing.id,
-        ofx("20261208", [
-          pay("20261002"),
-          pay("20261016"),
-          pay("20261030"),
-          pay("20261113"),
-          pay("20261127"),
-        ]),
+        ofx(
+          ["20260901", "20261208"],
+          [pay("20261002"), pay("20261016"), pay("20261030"), pay("20261113"), pay("20261127")],
+        ),
         { today: TODAY },
       );
       const starts = async () => {
@@ -413,7 +528,7 @@ describe("how far an import says the account's history runs", () => {
         }).map((p) => p.start);
       };
 
-      // An export with no closing date: the card's last purchase, on 2026-11-18, is as far
+      // An export that states no range: the card's last purchase, on 2026-11-18, is as far
       // as anyone can say its history runs, so the period from 2026-11-13 is held back.
       const rows = "2026-09-20,CORNER SHOP,12.00,\n2026-11-18,CORNER SHOP,50.00,\n";
       await importStatement(tx, userId, card.id, parse(rows), {
@@ -423,12 +538,12 @@ describe("how far an import says the account's history runs", () => {
       });
       expect(await starts()).toEqual(["2026-10-02", "2026-10-16", "2026-10-30"]);
 
-      // The statement itself, closing on 2026-11-30: the quiet week is known to be quiet.
+      // The statement itself, running to 2026-11-30: the quiet week is known to be quiet.
       await importStatement(
         tx,
         userId,
         card.id,
-        ofx("20261130", [["20261118", "-50.00", "CORNER SHOP"]]),
+        ofx(["20261101", "20261130"], [shop("20261118")]),
         { today: TODAY },
       );
       expect(await starts()).toEqual(["2026-10-02", "2026-10-16", "2026-10-30", "2026-11-13"]);

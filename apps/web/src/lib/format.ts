@@ -81,10 +81,19 @@ export interface HeadlineInput {
   readonly shortBy: number;
 }
 
+/** A weekday names a payday only within the week. Further off it could be any Friday. */
+const NAMED_BY_WEEKDAY_DAYS = 6;
+const nearPay = (until: IsoDate, today: IsoDate) =>
+  daysBetween(today, until) <= NAMED_BY_WEEKDAY_DAYS;
+/** "Friday’s pay" within the week, otherwise "your pay on December 20". */
+const payOn = (until: IsoDate, today: IsoDate) =>
+  nearPay(until, today) ? `${weekday(until)}’s pay` : `your pay on ${longDate(until)}`;
+
 /** The sentence at the top of Home (spec 14.3). */
 export function headlineText(
   headline: HeadlineInput,
   horizonReason: "payday" | "payday_due" | "month_end",
+  today: IsoDate,
 ): string {
   // The month-end horizon is the first day of the next month.
   const month = monthName(addDays(headline.until, -1));
@@ -92,7 +101,7 @@ export function headlineText(
     case "no_accounts":
       return "Add an account to see where you stand.";
     case "covered_until_payday":
-      return `Everything is covered until ${weekday(headline.until)}\u2019s pay.`;
+      return `Everything is covered until ${payOn(headline.until, today)}.`;
     case "covered_pay_due":
       return "Everything is covered. Your pay is due.";
     case "covered_until_month_end":
@@ -104,18 +113,67 @@ export function headlineText(
         ? `You are ${money(headline.shortBy)} short before the end of ${month}.`
         : horizonReason === "payday_due"
           ? `You are ${money(headline.shortBy)} short, and your pay is due.`
-          : `You are ${money(headline.shortBy)} short before ${weekday(headline.until)}\u2019s pay.`;
+          : `You are ${money(headline.shortBy)} short before ${payOn(headline.until, today)}.`;
   }
 }
 
-/** "spare until Friday", "spare until your pay arrives", "spare until the end of December". */
+/**
+ * "spare until Friday", "spare until December 20" when payday is more than six days off,
+ * "spare until your pay arrives", "spare until the end of December".
+ */
 export function spareUntil(
   until: IsoDate,
   horizonReason: "payday" | "payday_due" | "month_end",
+  today: IsoDate,
 ): string {
-  if (horizonReason === "payday") return `spare until ${weekday(until)}`;
+  if (horizonReason === "payday")
+    return `spare until ${nearPay(until, today) ? weekday(until) : longDate(until)}`;
   if (horizonReason === "payday_due") return "spare until your pay arrives";
   return `spare until the end of ${monthName(addDays(until, -1))}`;
+}
+
+export interface OutlookInput {
+  readonly state: "short" | "short_later" | "above_zero";
+  readonly amount: number;
+  readonly date: IsoDate;
+  readonly unpostedTotal: number;
+  readonly unpostedCount: number;
+  readonly unpostedLabel: string | null;
+}
+
+/**
+ * What the 30-day card says (spec 14.6, 14.9). The server works the figures out from the
+ * same test as the headline; this only words them. `note` is set when the line draws a
+ * deposit that is due and has not arrived, which the sentence does not count.
+ */
+export function outlookText(
+  outlook: OutlookInput,
+  today: IsoDate,
+  trying: boolean,
+): { verdict: string; note: string | null } {
+  const amount = money(outlook.amount);
+  const when = onDay(outlook.date, today);
+  // A what-if is worded the same before and after payday: either way the purchase would
+  // leave the user short on that day (spec 14.6).
+  const verdict =
+    outlook.state === "above_zero"
+      ? trying
+        ? `With that, your lowest point is ${amount}, ${relativeDay(outlook.date, today)}. Still covered.`
+        : `Lowest point: ${amount}, ${relativeDay(outlook.date, today)}. You stay above zero the whole way.`
+      : trying
+        ? `With that, you would be ${amount} short ${when}.`
+        : outlook.state === "short"
+          ? `You go ${amount} below zero ${when}.`
+          : `Later, you go ${amount} below zero ${when}.`;
+  if (outlook.unpostedCount === 0) return { verdict, note: null };
+  const from =
+    outlook.unpostedLabel !== null
+      ? `${outlook.unpostedLabel}, which is due and has not arrived`
+      : `${outlook.unpostedCount} deposits that are due and have not arrived`;
+  return {
+    verdict,
+    note: `The line counts ${money(outlook.unpostedTotal)} from ${from}. The figures here do not.`,
+  };
 }
 
 /** Joins names the way a sentence does: "A", "A and B", "A, B and C". */

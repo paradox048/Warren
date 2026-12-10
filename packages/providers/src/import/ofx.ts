@@ -10,6 +10,11 @@ import { StatementError, type ParsedStatement, type StatementRow } from "./types
  * TRNAMT is already signed the way Warren stores amounts (negative when money leaves),
  * and LEDGERBAL is negative for a card that has money owing.
  *
+ * Two different dates are kept apart. DTSTART and DTEND at the head of the transaction
+ * list (BANKTRANLIST, for bank and card statements alike) are the days the list covers.
+ * DTASOF in LEDGERBAL is only the day the balance was read: a download of October's
+ * activity made in December carries December's balance and date.
+ *
  * A file is imported into one account, so a file holding statements for several
  * accounts is refused: its rows could not be told apart once stored.
  */
@@ -52,12 +57,24 @@ export function parseOfx(text: string): ParsedStatement {
     if (amount !== null && asOf !== null) balance = { amount, asOf };
   }
 
+  // The range comes before the first transaction. Nothing after that point is read, so
+  // a date inside a transaction can never be taken for it.
+  const list = /<(?:BANKTRANLIST|INVTRANLIST)>([\s\S]*?)(?=<STMTTRN>|<\/BANKTRANLIST>|$)/i.exec(
+    text,
+  );
+  const head = list ? (list[1] as string) : "";
+  const start = ofxDate(tag(head, "DTSTART"));
+  const end = ofxDate(tag(head, "DTEND"));
+
   const currency = tag(text, "CURDEF");
   return {
     format: "ofx",
     rows,
     currency: currency && /^[A-Z]{3}$/.test(currency) ? currency : null,
     balance,
+    // A range written backwards says nothing that can be used.
+    period:
+      start !== null && end !== null && start > end ? { start: null, end: null } : { start, end },
   };
 }
 

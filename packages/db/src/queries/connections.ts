@@ -1,7 +1,7 @@
 import type { Connection, Source } from "@warren/core";
-import { and, asc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import type { Executor } from "../client";
-import { accounts, connections, transactions } from "../schema";
+import { accounts, alerts, connections, transactions } from "../schema";
 import { toConnection } from "./rows";
 import { clearTransferPairs } from "./transactions";
 
@@ -231,18 +231,41 @@ export async function recordSyncFailure(
   return row?.failures ?? 0;
 }
 
-/** Forgets the token but keeps accounts and history, so statements can still be imported. */
+/** The alerts that ask the user to do something about a connection. */
+const CONNECTION_TROUBLE = ["needs_reconnect", "connection_failing"];
+
+/**
+ * Forgets the token but keeps accounts and history, so statements can still be imported.
+ *
+ * Open alerts asking the user to sign in again, or saying the connection keeps failing,
+ * are resolved in the same step: the user has dealt with it by disconnecting, no sync
+ * will ever run to clear them, and Home must not go on asking for a fix.
+ */
 export async function disconnectConnection(
   db: Executor,
   userId: string,
   id: string,
 ): Promise<boolean> {
-  const rows = await db
-    .update(connections)
-    .set({ status: "disconnected", accessTokenEnc: null, cursor: null })
-    .where(and(eq(connections.userId, userId), eq(connections.id, id)))
-    .returning({ id: connections.id });
-  return rows.length > 0;
+  return db.transaction(async (tx) => {
+    const rows = await tx
+      .update(connections)
+      .set({ status: "disconnected", accessTokenEnc: null, cursor: null })
+      .where(and(eq(connections.userId, userId), eq(connections.id, id)))
+      .returning({ id: connections.id });
+    if (rows.length === 0) return false;
+    await tx
+      .update(alerts)
+      .set({ resolvedAt: new Date() })
+      .where(
+        and(
+          eq(alerts.userId, userId),
+          eq(alerts.connectionId, id),
+          inArray(alerts.type, CONNECTION_TROUBLE),
+          isNull(alerts.resolvedAt),
+        ),
+      );
+    return true;
+  });
 }
 
 /**

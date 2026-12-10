@@ -3,10 +3,11 @@ import type { ReconcileResult } from "@warren/core";
 import type { Tx } from "../client";
 import { createTestUser, withRollback } from "../testing/harness";
 import {
-  advanceHistoryThrough,
   createAccount,
   getAccount,
   listAccounts,
+  listHistoryRanges,
+  recordHistory,
   updateAccount,
   upsertProviderAccount,
 } from "./accounts";
@@ -118,24 +119,75 @@ describe("accounts", () => {
         balance: -5000,
         balanceAsOf: "2026-12-09",
       });
-      expect(account.historyThrough).toBeNull();
+      expect(account).toMatchObject({ historyFrom: null, historyThrough: null });
 
-      await advanceHistoryThrough(tx, userId, account.id, "2026-11-30");
+      await recordHistory(tx, userId, account.id, { from: "2026-11-01", through: "2026-11-30" });
       expect(await getAccount(tx, userId, account.id)).toMatchObject({
+        historyFrom: "2026-11-01",
         historyThrough: "2026-11-30",
       });
-      await advanceHistoryThrough(tx, userId, account.id, "2026-10-31");
+      // An older statement that does not join: remembered, but the newest stretch stands.
+      await recordHistory(tx, userId, account.id, { from: "2026-09-01", through: "2026-09-30" });
       expect(await getAccount(tx, userId, account.id)).toMatchObject({
+        historyFrom: "2026-11-01",
         historyThrough: "2026-11-30",
       });
-      await advanceHistoryThrough(tx, userId, account.id, "2026-12-05");
+      // A range written backwards says nothing.
+      await recordHistory(tx, userId, account.id, { from: "2026-12-09", through: "2026-12-01" });
+      await recordHistory(tx, userId, account.id, { from: "2026-12-01", through: "2026-12-05" });
 
       // A balance typed in, on its own account or one a connection feeds, leaves it alone.
       const edited = await updateAccount(tx, userId, account.id, {
         balance: -7500,
         balanceAsOf: "2026-12-09",
       });
-      expect(edited).toMatchObject({ balanceAsOf: "2026-12-09", historyThrough: "2026-12-05" });
+      expect(edited).toMatchObject({
+        balanceAsOf: "2026-12-09",
+        historyFrom: "2026-11-01",
+        historyThrough: "2026-12-05",
+      });
+    }));
+
+  test("stretches of history join only where they touch, in whatever order they arrive", () =>
+    withRollback(async (tx) => {
+      const userId = await createTestUser(tx);
+      const account = await createAccount(tx, userId, {
+        name: "Visa",
+        type: "credit",
+        currency: "CAD",
+      });
+      const record = (from: string, through: string) =>
+        recordHistory(tx, userId, account.id, { from, through });
+      const held = async () => {
+        const stored = await getAccount(tx, userId, account.id);
+        return [stored?.historyFrom, stored?.historyThrough];
+      };
+
+      await record("2026-09-01", "2026-09-30");
+      // December does not touch September: October and November are not held.
+      await record("2026-12-01", "2026-12-09");
+      expect(await listHistoryRanges(tx, userId, account.id)).toEqual([
+        { from: "2026-09-01", through: "2026-09-30" },
+        { from: "2026-12-01", through: "2026-12-09" },
+      ]);
+      expect(await held()).toEqual(["2026-12-01", "2026-12-09"]);
+
+      // November ends the day before December begins, so the two join. October is still missing.
+      await record("2026-11-01", "2026-11-30");
+      expect(await held()).toEqual(["2026-11-01", "2026-12-09"]);
+      // One day short of October's end leaves a day unproven.
+      await record("2026-10-02", "2026-10-30");
+      expect(await held()).toEqual(["2026-11-01", "2026-12-09"]);
+      // The whole of October closes both gaps, and everything is one stretch.
+      await record("2026-10-01", "2026-10-31");
+      expect(await listHistoryRanges(tx, userId, account.id)).toEqual([
+        { from: "2026-09-01", through: "2026-12-09" },
+      ]);
+      expect(await held()).toEqual(["2026-09-01", "2026-12-09"]);
+
+      // A range inside what is held changes nothing.
+      await record("2026-10-10", "2026-10-20");
+      expect(await held()).toEqual(["2026-09-01", "2026-12-09"]);
     }));
 
   test("a provider refresh leaves the day history is known through to the sync that sets it", () =>
@@ -155,7 +207,7 @@ describe("accounts", () => {
       };
       const first = await upsertProviderAccount(tx, userId, connection.id, input);
       expect(first.historyThrough).toBeNull();
-      await advanceHistoryThrough(tx, userId, first.id, "2026-12-09");
+      await recordHistory(tx, userId, first.id, { from: "2026-12-09", through: "2026-12-09" });
       const second = await upsertProviderAccount(tx, userId, connection.id, {
         ...input,
         balanceAsOf: "2026-12-01",

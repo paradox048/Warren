@@ -51,7 +51,7 @@ export default function HomePage() {
         <h1
           className={`m-0 max-w-[15em] font-display text-[clamp(34px,5vw,60px)] leading-[1.04] font-semibold tracking-[-0.025em] ${short ? "text-shortfall" : ""}`}
         >
-          {headlineText(projection.headline, projection.horizonReason)}
+          {headlineText(projection.headline, projection.horizonReason, projection.today)}
         </h1>
         <Sum data={cashFlow.data} />
         <div className="flex max-w-[60ch] flex-col gap-1.5 text-muted">

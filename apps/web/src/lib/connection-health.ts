@@ -30,8 +30,30 @@ export const accountAnchor = (accountId: string) => `account-${accountId}`;
 export const connectionHref = (connectionId: string | null) =>
   connectionId ? `/accounts#${connectionAnchor(connectionId)}` : "/accounts#connections";
 
-/** A connection that is not bringing in new data, whatever the cause. */
+/** A connection whose last sync failed, or that was disconnected. */
 export const isBroken = (status: ConnectionStatus) => status !== "healthy";
+
+/**
+ * Whether this server can fetch from a connection's provider at all. `available` is the
+ * list the connections response carries: the providers with keys set here. A connection
+ * to any other provider is never synced, so its status never changes again: one that was
+ * healthy at its last sync stays "healthy" for ever while nothing arrives. When the list
+ * or the provider is not known, nothing is claimed and the status alone decides.
+ */
+export const canFetch = (
+  connection: { readonly provider?: Source },
+  available: readonly Source[] | undefined,
+): boolean =>
+  available === undefined ||
+  connection.provider === undefined ||
+  available.includes(connection.provider);
+
+/** A connection as far as its health goes. The provider is optional for older callers. */
+type Health = Pick<Connection, "status"> & { readonly provider?: Source };
+
+/** True when the connection is bringing in data: working, and fetched from by this server. */
+export const isFetching = (connection: Health, available?: readonly Source[]): boolean =>
+  !isBroken(connection.status) && canFetch(connection, available);
 
 /** "today", "yesterday", "3 days ago", "2 weeks ago", "5 months ago", "over a year ago". */
 export function ago(date: IsoDate, today: IsoDate): string {
@@ -51,13 +73,23 @@ const FALLBACK_REASON: Readonly<Record<Exclude<ConnectionStatus, "healthy">, str
     "You disconnected this. Your accounts and history are kept, but nothing new arrives.",
 };
 
-/** One or two plain sentences on what happened. Null for a connection that is working. */
+/** Said in place of any stored reason: no retry and no sign-in can happen from here. */
+export const CANNOT_FETCH_HERE =
+  "Warren cannot fetch from it on this server: connecting to it is not set up here. Nothing new will arrive on its own.";
+
+/**
+ * One or two plain sentences on what happened. Null for a connection that is bringing
+ * in data. Given `available`, a connection this server cannot fetch from says so,
+ * whatever its stored status: "Warren will try again" would not be true of it.
+ */
 export function whatHappened(
-  connection: Pick<Connection, "status" | "lastErrorReason">,
+  connection: Pick<Connection, "status" | "lastErrorReason"> & { readonly provider?: Source },
+  available?: readonly Source[],
 ): string | null {
-  if (connection.status === "healthy") return null;
   // Disconnecting is the user's own doing; an older stored failure would only mislead.
   if (connection.status === "disconnected") return FALLBACK_REASON.disconnected;
+  if (!canFetch(connection, available)) return CANNOT_FETCH_HERE;
+  if (connection.status === "healthy") return null;
   const stored = connection.lastErrorReason?.trim();
   return stored ? stored : FALLBACK_REASON[connection.status];
 }
@@ -74,7 +106,10 @@ export interface WaysForward {
   readonly signIn: boolean;
   /** Asking for another refresh is possible and might help. */
   readonly refresh: boolean;
-  /** Always true for a broken connection: a statement can be imported whatever else fails. */
+  /**
+   * True for every connection that is not bringing in data: a statement can be imported
+   * whatever else fails.
+   */
   readonly importStatement: boolean;
   /** This installation has no keys for the provider, so only the import remains. */
   readonly importOnly: boolean;
@@ -92,13 +127,41 @@ export function waysForward(
   return {
     signIn: usable && wantsSignIn,
     refresh: usable && !wantsSignIn,
-    importStatement: broken,
-    importOnly: broken && !usable,
+    importStatement: broken || !usable,
+    importOnly: !usable,
   };
 }
 
+export interface StatusLine {
+  readonly label: string;
+  readonly tone: "good" | "attention" | "bad" | "quiet";
+}
+
+/**
+ * The few words beside a connection's name. "Up to date" is said only when it is known
+ * to be true: the connection is working, this server fetches from it, and data arrived
+ * within the last few days. A working connection that has not synced lately, or not
+ * yet, is only "Connected"; the line under it says when data last arrived.
+ */
+export function statusLine(
+  connection: Pick<Connection, "status" | "provider" | "lastSyncedAt">,
+  available: readonly Source[],
+  today: IsoDate | undefined,
+): StatusLine {
+  if (connection.status === "disconnected") return { label: "Disconnected", tone: "quiet" };
+  if (!canFetch(connection, available)) return { label: "Not updating", tone: "attention" };
+  if (connection.status === "needs_reconnect")
+    return { label: "Needs you to sign in again", tone: "bad" };
+  if (connection.status === "degraded") return { label: "Having trouble", tone: "attention" };
+  const recent =
+    today !== undefined &&
+    connection.lastSyncedAt !== null &&
+    daysBetween(dayOf(connection.lastSyncedAt), today) <= STALE_AFTER_DAYS;
+  return recent ? { label: "Up to date", tone: "good" } : { label: "Connected", tone: "quiet" };
+}
+
 export type Freshness =
-  /** Kept by hand, or by a connection that is working. */
+  /** Kept by hand, or by a connection that is bringing in data. */
   | "current"
   /** Its connection is not bringing in data, but the balance is still recent. */
   | "paused"
@@ -108,23 +171,28 @@ export type Freshness =
 /** How far an account's balance can be trusted. */
 export function freshness(
   account: Pick<Account, "connectionId" | "balanceAsOf">,
-  connections: readonly Pick<Connection, "id" | "status">[],
+  connections: readonly (Health & Pick<Connection, "id">)[],
   today: IsoDate,
+  available?: readonly Source[],
 ): Freshness {
-  if (!notUpdating(account, connections)) return "current";
+  if (!notUpdating(account, connections, available)) return "current";
   if (account.balanceAsOf === null) return "stale";
   return daysBetween(account.balanceAsOf, today) > STALE_AFTER_DAYS ? "stale" : "paused";
 }
 
-/** True when the account hangs off a connection that is not bringing in data. */
+/**
+ * True when the account hangs off a connection that is not bringing in data: one that is
+ * broken, or one this server cannot fetch from (when `available` is given).
+ */
 export function notUpdating(
   account: Pick<Account, "connectionId">,
-  connections: readonly Pick<Connection, "id" | "status">[],
+  connections: readonly (Health & Pick<Connection, "id">)[],
+  available?: readonly Source[],
 ): boolean {
   if (account.connectionId === null) return false;
   const connection = connections.find((c) => c.id === account.connectionId);
   // An account whose connection is not in the list is not being kept up to date by anything.
-  return connection === undefined || isBroken(connection.status);
+  return connection === undefined || !isFetching(connection, available);
 }
 
 /** "Balance as of 3 days ago", or that there is no date to give. */
@@ -140,15 +208,17 @@ export interface AccountsLine {
 
 /**
  * The line under the navigation. It only says "up to date" when every account is either
- * kept by hand or fed by a working connection; otherwise it counts the ones that are not.
+ * kept by hand or fed by a connection that is bringing in data; otherwise it counts the
+ * ones that are not. A connection this server cannot fetch from counts as not updating.
  */
 export function accountsLine(
   accounts: readonly Pick<Account, "connectionId">[],
-  connections: readonly Pick<Connection, "id" | "status">[] | undefined,
+  connections: readonly (Health & Pick<Connection, "id">)[] | undefined,
+  available?: readonly Source[],
 ): AccountsLine | null {
   // Until the connections are known, nothing can be claimed either way.
   if (accounts.length === 0 || connections === undefined) return null;
-  const behind = accounts.filter((a) => notUpdating(a, connections));
+  const behind = accounts.filter((a) => notUpdating(a, connections, available));
   const total = `${accounts.length} ${accounts.length === 1 ? "account" : "accounts"}`;
   if (behind.length === 0) {
     return {

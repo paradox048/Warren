@@ -7,11 +7,12 @@ import type { Tx } from "../client";
 import { recurringSeries } from "../schema";
 import { createTestUser, withRollback } from "../testing/harness";
 import {
-  advanceHistoryThrough,
   createAccount,
   deleteAccount,
   getAccount,
   listAccounts,
+  listHistoryRanges,
+  recordHistory,
   updateAccount,
   upsertProviderAccount,
 } from "./accounts";
@@ -170,11 +171,17 @@ describe("writing as another user changes nothing", () => {
       expect(
         await updateAccount(tx, w.mallory, w.account.id, { name: "Mine now", balance: 0 }),
       ).toBeNull();
-      await advanceHistoryThrough(tx, w.mallory, w.account.id, "2026-12-09");
+      await recordHistory(tx, w.mallory, w.account.id, {
+        from: "2026-12-01",
+        through: "2026-12-09",
+      });
+      expect(await listHistoryRanges(tx, w.mallory, w.account.id)).toEqual([]);
+      expect(await listHistoryRanges(tx, w.alice, w.account.id)).toEqual([]);
       expect(await deleteAccount(tx, w.mallory, w.account.id)).toBe(false);
       expect(await getAccount(tx, w.alice, w.account.id)).toMatchObject({
         name: "Chequing",
         balance: 100000,
+        historyFrom: null,
         historyThrough: null,
       });
     }));
@@ -279,10 +286,12 @@ describe("deleting a user removes everything they own", () => {
         connections,
         alerts,
         holdings,
+        historyRanges,
         balanceSnapshots,
         providerUsers,
       } = await import("../schema");
       const { eq } = await import("drizzle-orm");
+      await recordHistory(tx, w.alice, w.account.id, { from: "2026-11-01", through: "2026-11-30" });
       await tx.delete(users).where(eq(users.id, w.alice));
       for (const table of [
         accounts,
@@ -290,6 +299,7 @@ describe("deleting a user removes everything they own", () => {
         connections,
         alerts,
         holdings,
+        historyRanges,
         balanceSnapshots,
         providerUsers,
         recurringSeries,

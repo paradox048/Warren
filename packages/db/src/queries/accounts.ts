@@ -1,16 +1,18 @@
 import {
+  addDays,
   DEFAULT_SPENDING_TYPES,
   type Account,
   type AccountType,
+  type AccountWithHistory,
   type RegisteredType,
 } from "@warren/core";
-import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNotNull, isNull } from "drizzle-orm";
 import type { Executor } from "../client";
-import { accounts, transactions } from "../schema";
+import { accounts, historyRanges, transactions } from "../schema";
 import { toAccount } from "./rows";
 import { clearTransferPairs } from "./transactions";
 
-export async function listAccounts(db: Executor, userId: string): Promise<Account[]> {
+export async function listAccounts(db: Executor, userId: string): Promise<AccountWithHistory[]> {
   const rows = await db
     .select()
     .from(accounts)
@@ -23,7 +25,7 @@ export async function getAccount(
   db: Executor,
   userId: string,
   id: string,
-): Promise<Account | null> {
+): Promise<AccountWithHistory | null> {
   const [row] = await db
     .select()
     .from(accounts)
@@ -40,7 +42,10 @@ export interface NewAccount {
   readonly currency: string;
   readonly balance?: number;
   readonly balanceAsOf?: string | null;
-  /** Only where the account is created from history known to be complete through that day. */
+  /**
+   * For tests that set the date directly. Real history is recorded with `recordHistory`,
+   * which also says where the stretch begins.
+   */
   readonly historyThrough?: string | null;
   readonly isSpending?: boolean;
 }
@@ -49,7 +54,7 @@ export async function createAccount(
   db: Executor,
   userId: string,
   input: NewAccount,
-): Promise<Account> {
+): Promise<AccountWithHistory> {
   const [row] = await db
     .insert(accounts)
     .values({
@@ -70,8 +75,8 @@ export async function createAccount(
 }
 
 /**
- * What an edit may change. `historyThrough` is deliberately not here: editing a balance
- * says nothing about transactions. It moves only through `advanceHistoryThrough`.
+ * What an edit may change. `historyFrom` and `historyThrough` are deliberately not here:
+ * editing a balance says nothing about transactions. They move only through `recordHistory`.
  */
 export type AccountPatch = Partial<
   Pick<Account, "name" | "type" | "registeredType" | "balance" | "balanceAsOf" | "isSpending">
@@ -82,7 +87,7 @@ export async function updateAccount(
   userId: string,
   id: string,
   patch: AccountPatch,
-): Promise<Account | null> {
+): Promise<AccountWithHistory | null> {
   if (Object.keys(patch).length === 0) return getAccount(db, userId, id);
   const [row] = await db
     .update(accounts)
@@ -92,21 +97,77 @@ export async function updateAccount(
   return row ? toAccount(row) : null;
 }
 
+/** A run of days, first and last included. */
+export interface HistoryRange {
+  readonly from: string;
+  readonly through: string;
+}
+
 /**
- * Records that the account's transactions are held in full through `date`: a sync looked
- * at it that day, or a statement imported into it ran to that day. The date only ever
- * moves forward; an earlier one changes nothing. The caller keeps it from passing today.
+ * Records that the account's transactions are held in full for every day of `range`: a
+ * statement imported into it covered those days, or a sync fetched everything for them.
+ *
+ * A range proves only its own days. It is stored beside the ones already recorded, and
+ * ranges that overlap or touch (one ends the day before the next begins) become one.
+ * Ranges with unproven days between them stay apart, so a statement for December
+ * imported after one for September does not make October and November look held. When
+ * the months between are imported later, in any order, everything joins up.
+ *
+ * The account's `historyFrom` and `historyThrough` are then set to the newest of the
+ * stretches: the one "kept" can use for the latest pay periods. `historyThrough` never
+ * moves back. The caller keeps the range from passing today. A range written backwards,
+ * or an account that is not this user's, changes nothing.
  */
-export async function advanceHistoryThrough(
+export async function recordHistory(
   db: Executor,
   userId: string,
   id: string,
-  date: string,
+  range: HistoryRange,
 ): Promise<void> {
-  await db
-    .update(accounts)
-    .set({ historyThrough: sql`greatest(${accounts.historyThrough}, ${date}::date)` })
-    .where(and(eq(accounts.userId, userId), eq(accounts.id, id)));
+  if (range.from > range.through) return;
+  await db.transaction(async (tx) => {
+    const own = and(eq(accounts.userId, userId), eq(accounts.id, id));
+    // Locked, so two imports into one account at once cannot each miss the other's range.
+    const [account] = await tx.select({ id: accounts.id }).from(accounts).where(own).for("update");
+    if (!account) return;
+    const mine = and(eq(historyRanges.userId, userId), eq(historyRanges.accountId, id));
+    const stored = await tx
+      .select({ from: historyRanges.start, through: historyRanges.end })
+      .from(historyRanges)
+      .where(mine);
+
+    const merged: { from: string; through: string }[] = [];
+    for (const next of [...stored, range].sort((a, b) => a.from.localeCompare(b.from))) {
+      const last = merged.at(-1);
+      if (last !== undefined && next.from <= addDays(last.through, 1)) {
+        if (next.through > last.through) last.through = next.through;
+      } else merged.push({ from: next.from, through: next.through });
+    }
+
+    await tx.delete(historyRanges).where(mine);
+    await tx
+      .insert(historyRanges)
+      .values(merged.map((r) => ({ userId, accountId: id, start: r.from, end: r.through })));
+    // Sorted by first day and never overlapping, so the last one also ends last.
+    const newest = merged.at(-1) as { from: string; through: string };
+    await tx
+      .update(accounts)
+      .set({ historyFrom: newest.from, historyThrough: newest.through })
+      .where(own);
+  });
+}
+
+/** The stretches recorded for an account, oldest first. */
+export async function listHistoryRanges(
+  db: Executor,
+  userId: string,
+  accountId: string,
+): Promise<HistoryRange[]> {
+  return db
+    .select({ from: historyRanges.start, through: historyRanges.end })
+    .from(historyRanges)
+    .where(and(eq(historyRanges.userId, userId), eq(historyRanges.accountId, accountId)))
+    .orderBy(asc(historyRanges.start));
 }
 
 /** Names compared without regard to case or spacing. */
@@ -133,7 +194,7 @@ export async function upsertProviderAccount(
     Pick<NewAccount, "providerAccountId" | "name" | "type" | "currency" | "balance">
   > &
     Pick<NewAccount, "registeredType" | "balanceAsOf">,
-): Promise<Account> {
+): Promise<AccountWithHistory> {
   const [existing] = await db
     .select()
     .from(accounts)

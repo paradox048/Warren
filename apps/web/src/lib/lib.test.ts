@@ -6,6 +6,7 @@ import {
   dayCell,
   fullDate,
   headlineText,
+  outlookText,
   list,
   money,
   moneyIn,
@@ -59,34 +60,114 @@ describe("the headline", () => {
     until = "2026-12-11",
   ) => ({ state, until, shortBy });
   test("says covered without a figure", () => {
-    expect(headlineText(h("covered_until_payday"), "payday")).toBe(
+    expect(headlineText(h("covered_until_payday"), "payday", TODAY)).toBe(
       "Everything is covered until Friday\u2019s pay.",
     );
-    expect(headlineText(h("covered_pay_due"), "payday_due")).toBe(
+    expect(headlineText(h("covered_pay_due"), "payday_due", TODAY)).toBe(
       "Everything is covered. Your pay is due.",
     );
-    expect(headlineText(h("covered_until_month_end", 0, "2027-01-01"), "month_end")).toBe(
+    expect(headlineText(h("covered_until_month_end", 0, "2027-01-01"), "month_end", TODAY)).toBe(
       "Everything is covered until the end of December.",
     );
-    expect(headlineText(h("covered_until_payday"), "payday")).not.toMatch(/\$/);
+    expect(headlineText(h("covered_until_payday"), "payday", TODAY)).not.toMatch(/\$/);
   });
   test("says how short, and before what", () => {
-    expect(headlineText(h("short", 4585), "payday")).toBe(
+    expect(headlineText(h("short", 4585), "payday", TODAY)).toBe(
       "You are $45.85 short before Friday\u2019s pay.",
     );
-    expect(headlineText(h("short", 4585, "2027-01-01"), "month_end")).toBe(
+    expect(headlineText(h("short", 4585, "2027-01-01"), "month_end", TODAY)).toBe(
       "You are $45.85 short before the end of December.",
     );
-    expect(headlineText(h("short_unless_set_aside", 899), "payday")).toBe(
+    expect(headlineText(h("short_unless_set_aside", 899), "payday", TODAY)).toBe(
       "You are $8.99 short unless you use money you set aside.",
     );
-    expect(headlineText(h("no_accounts"), "month_end")).toBe(
+    expect(headlineText(h("no_accounts"), "month_end", TODAY)).toBe(
       "Add an account to see where you stand.",
     );
   });
   test("the label under the spare figure", () => {
-    expect(spareUntil("2026-12-11", "payday")).toBe("spare until Friday");
-    expect(spareUntil("2027-01-01", "month_end")).toBe("spare until the end of December");
+    expect(spareUntil("2026-12-11", "payday", TODAY)).toBe("spare until Friday");
+    expect(spareUntil("2027-01-01", "month_end", TODAY)).toBe("spare until the end of December");
+  });
+  test("a payday more than six days off is named by its date, not a bare weekday", () => {
+    // Six days off is still this coming Tuesday; seven is a week from today.
+    expect(headlineText(h("covered_until_payday", 0, "2026-12-15"), "payday", TODAY)).toBe(
+      "Everything is covered until Tuesday\u2019s pay.",
+    );
+    expect(headlineText(h("covered_until_payday", 0, "2026-12-16"), "payday", TODAY)).toBe(
+      "Everything is covered until your pay on December 16.",
+    );
+    expect(headlineText(h("short", 4585, "2026-12-31"), "payday", TODAY)).toBe(
+      "You are $45.85 short before your pay on December 31.",
+    );
+    expect(spareUntil("2026-12-15", "payday", TODAY)).toBe("spare until Tuesday");
+    expect(spareUntil("2026-12-31", "payday", TODAY)).toBe("spare until December 31");
+  });
+});
+
+describe("the 30-day sentence", () => {
+  const outlook = (
+    state: Parameters<typeof outlookText>[0]["state"],
+    amount: number,
+    date: string,
+    unposted: { total: number; count: number; label: string | null } = {
+      total: 0,
+      count: 0,
+      label: null,
+    },
+  ) => ({
+    state,
+    amount,
+    date,
+    unpostedTotal: unposted.total,
+    unpostedCount: unposted.count,
+    unpostedLabel: unposted.label,
+  });
+  const gig = { total: 50000, count: 1, label: "Side Gig" };
+
+  test("above zero", () => {
+    expect(outlookText(outlook("above_zero", 204147, "2026-12-10"), TODAY, false)).toEqual({
+      verdict: "Lowest point: $2,041.47, tomorrow. You stay above zero the whole way.",
+      note: null,
+    });
+    expect(outlookText(outlook("above_zero", 164147, TODAY), TODAY, true).verdict).toBe(
+      "With that, your lowest point is $1,641.47, today. Still covered.",
+    );
+  });
+  test("short before the horizon, in the headline\u2019s own amount", () => {
+    expect(outlookText(outlook("short", 20000, "2026-12-12"), TODAY, false).verdict).toBe(
+      "You go $200.00 below zero on Saturday.",
+    );
+    expect(outlookText(outlook("short", 15000, "2026-12-12"), TODAY, true).verdict).toBe(
+      "With that, you would be $150.00 short on Saturday.",
+    );
+  });
+  test("below zero only after the horizon", () => {
+    expect(outlookText(outlook("short_later", 25000, "2026-12-20"), TODAY, false).verdict).toBe(
+      "Later, you go $250.00 below zero on December 20.",
+    );
+    expect(outlookText(outlook("short_later", 25000, "2026-12-20"), TODAY, true).verdict).toBe(
+      "With that, you would be $250.00 short on December 20.",
+    );
+  });
+  test("says plainly when the line counts a deposit that has not arrived", () => {
+    const short = outlookText(outlook("short", 20000, "2026-12-12", gig), TODAY, false);
+    expect(short.verdict).toBe("You go $200.00 below zero on Saturday.");
+    expect(short.note).toBe(
+      "The line counts $500.00 from Side Gig, which is due and has not arrived. The figures here do not.",
+    );
+    // Never a bare claim of staying above zero without the note beside it.
+    const above = outlookText(outlook("above_zero", 5000, "2026-12-12", gig), TODAY, false);
+    expect(above.note).toMatch(/due and has not arrived/);
+    expect(
+      outlookText(
+        outlook("above_zero", 5000, TODAY, { total: 290000, count: 2, label: null }),
+        TODAY,
+        true,
+      ).note,
+    ).toBe(
+      "The line counts $2,900.00 from 2 deposits that are due and have not arrived. The figures here do not.",
+    );
   });
 });
 

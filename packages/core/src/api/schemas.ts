@@ -192,6 +192,19 @@ export const headlineSchema = z.object({
   shortBy: minorUnitsSchema,
 });
 
+/** What the 30-day card says, from the same test as the headline (spec 14.6, 14.9). */
+export const outlookSchema = z.object({
+  state: z.enum(["short", "short_later", "above_zero"]),
+  /** How far below zero for "short" and "short_later"; otherwise the lowest balance. */
+  amount: minorUnitsSchema.nonnegative(),
+  date: isoDateSchema,
+  /** Deposits the line draws although they are due and have not arrived. */
+  unpostedTotal: minorUnitsSchema.nonnegative(),
+  unpostedCount: z.number().int().nonnegative(),
+  unpostedLabel: z.string().nullable(),
+});
+export type OutlookView = z.infer<typeof outlookSchema>;
+
 export const projectionSchema = z.object({
   currency: currencySchema,
   today: isoDateSchema,
@@ -209,8 +222,13 @@ export const projectionSchema = z.object({
   setAside: minorUnitsSchema,
   spare: minorUnitsSchema,
   lookAhead: z.array(projectedItemSchema),
+  /**
+   * The lowest point of the drawn line, for the chart's marker only. The line counts
+   * deposits that are due and have not arrived; `outlook` does not.
+   */
   lowestBalance: minorUnitsSchema,
   lowestBalanceDate: isoDateSchema,
+  outlook: outlookSchema,
   shortfall: z.boolean(),
   chargesCounted: z.number().int().nonnegative(),
   awaitingReview: z.number().int().nonnegative(),

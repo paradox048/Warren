@@ -1,6 +1,7 @@
 /** Converts database rows to the shared core types, dropping columns clients never see. */
 import type {
   Account,
+  AccountWithHistory,
   Alert,
   BalanceSnapshot,
   Connection,
@@ -13,7 +14,7 @@ import type * as schema from "../schema";
 
 type Row<T extends { $inferSelect: unknown }> = T["$inferSelect"];
 
-export const toAccount = (r: Row<typeof schema.accounts>): Account => ({
+export const toAccount = (r: Row<typeof schema.accounts>): AccountWithHistory => ({
   id: r.id,
   connectionId: r.connectionId,
   name: r.name,
@@ -22,6 +23,7 @@ export const toAccount = (r: Row<typeof schema.accounts>): Account => ({
   currency: r.currency,
   balance: r.balance,
   balanceAsOf: r.balanceAsOf,
+  historyFrom: r.historyFrom,
   historyThrough: r.historyThrough,
   isSpending: r.isSpending,
 });

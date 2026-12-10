@@ -57,7 +57,12 @@ describe("CIBC CSV", () => {
       { date: "2026-11-27", description: "PAYROLL DEPOSIT NORTHWIND", amount: 240000 },
       { date: "2026-11-28", description: "INTERNET BILL PAY ROGERS", amount: -8500 },
     ]);
-    expect(result).toMatchObject({ format: "cibc-csv", currency: null, balance: null });
+    expect(result).toMatchObject({
+      format: "cibc-csv",
+      currency: null,
+      balance: null,
+      period: { start: null, end: null },
+    });
   });
 
   test("credit card layout: the trailing card number is ignored", () => {
@@ -145,6 +150,7 @@ describe("OFX and QFX", () => {
       format: "ofx",
       currency: "CAD",
       balance: { amount: 252647, asOf: "2026-12-09" },
+      period: { start: null, end: null },
       rows: [
         { date: "2026-11-28", amount: -8500, description: "ROGERS INTERNET BILL PAY" },
         { date: "2026-11-27", amount: 240000, description: "PAYROLL DEPOSIT & BONUS" },
@@ -157,11 +163,48 @@ describe("OFX and QFX", () => {
       format: "ofx",
       currency: "CAD",
       balance: { amount: -40000, asOf: "2026-12-09" },
+      period: { start: null, end: null },
       rows: [
         { date: "2026-11-10", amount: -1899, description: "NETFLIX.COM" },
         { date: "2026-11-20", amount: 40000, description: "PAYMENT THANK YOU" },
       ],
     });
+  });
+
+  test("the days the list covers are read apart from the date of the balance", () => {
+    // October's activity, downloaded on 2026-12-10 with that day's balance.
+    const sgml = SGML.replace(
+      "<BANKTRANLIST>",
+      "<BANKTRANLIST>\n<DTSTART>20261001120000[-5:EST]\n<DTEND>20261031",
+    ).replace("<DTASOF>20261209", "<DTASOF>20261210");
+    expect(parseOfx(sgml)).toMatchObject({
+      balance: { asOf: "2026-12-10" },
+      period: { start: "2026-10-01", end: "2026-10-31" },
+    });
+    const card = XML.replace(
+      "<BANKTRANLIST>",
+      "<BANKTRANLIST><DTSTART>20261101</DTSTART><DTEND>20261130</DTEND>",
+    );
+    expect(parseOfx(card).period).toEqual({ start: "2026-11-01", end: "2026-11-30" });
+  });
+
+  test("a range that is missing, half given, unreadable or backwards is not made up", () => {
+    const withHead = (head: string) =>
+      parseOfx(XML.replace("<BANKTRANLIST>", `<BANKTRANLIST>${head}`));
+    expect(parseOfx(XML).period).toEqual({ start: null, end: null });
+    expect(withHead("<DTEND>20261130</DTEND>").period).toEqual({ start: null, end: "2026-11-30" });
+    expect(withHead("<DTSTART>2026</DTSTART><DTEND>20261330</DTEND>").period).toEqual({
+      start: null,
+      end: null,
+    });
+    expect(withHead("<DTSTART>20261130</DTSTART><DTEND>20261101</DTEND>").period).toEqual({
+      start: null,
+      end: null,
+    });
+    // A date inside a transaction is never read as the range.
+    expect(
+      parseOfx(XML.replace("<TRNTYPE>DEBIT</TRNTYPE>", "<DTEND>20270101</DTEND>")).period,
+    ).toEqual({ start: null, end: null });
   });
 
   test("a statement without a balance still parses", () => {

@@ -12,9 +12,19 @@ export const PERIODS_SHOWN = 6;
 /** Usual pace needs at least this many completed periods to mean anything. */
 export const MIN_PERIODS_FOR_PACE = 3;
 
+/**
+ * An account with the stretch of days its transactions are known to be held for in full.
+ * `historyFrom` and `historyThrough` are the first and last day of that stretch. Like
+ * `historyThrough`, `historyFrom` is kept on the server and is not part of API responses.
+ */
+export type AccountWithHistory = Account & {
+  /** Null or absent when no sync or statement import has recorded a stretch. */
+  readonly historyFrom?: IsoDate | null;
+};
+
 export interface PeriodInput {
   readonly transactions: readonly Transaction[];
-  readonly accounts: readonly Account[];
+  readonly accounts: readonly AccountWithHistory[];
   readonly rates: readonly FxRate[];
   /** The income series that sets the horizon. Null when no regular income is known. */
   readonly incomeSeriesId: string | null;
@@ -61,16 +71,26 @@ interface Prepared {
 }
 
 /**
- * The days every spending account's history covers (spec 14.4). An account's history
- * runs from its first transaction to its last, and on to `historyThrough` when that is
- * later: a sync looked at the account that day, or a statement imported into it ran to
- * that day, and there was nothing newer. Where the history came from makes no
- * difference. The date of the balance plays no part: a balance can be typed in by hand,
- * on a connected account too, and says nothing about which transactions Warren holds.
- * A date after today is read as today. An account with no transactions covers nothing.
+ * The days every spending account's history covers (spec 14.4).
+ *
+ * Where a stretch has been recorded for the account (`historyFrom` is set), that stretch
+ * is the account's history and nothing else is: it is the newest unbroken run of days
+ * that syncs and imported statements have each covered in full. Transactions held from
+ * before it do not stretch it, because the days between were never imported, and a
+ * period that falls in such a hole would be reported with that account's spending
+ * missing. Quiet days inside the stretch count: the bank's list covered them and there
+ * was nothing on them.
+ *
+ * Where none has been recorded, the history runs from the first transaction to the
+ * last, and on to `historyThrough` when that is later.
+ *
+ * Where the history came from makes no difference. The date of the balance plays no
+ * part: a balance can be typed in by hand, on a connected account too, and says nothing
+ * about which transactions Warren holds. A date after today is read as today. An
+ * account with no transactions covers nothing.
  */
 function coverage(
-  accounts: readonly Account[],
+  accounts: readonly AccountWithHistory[],
   own: readonly Transaction[],
   today: IsoDate,
 ): Prepared["covered"] {
@@ -92,8 +112,11 @@ function coverage(
     if (span === undefined) return null;
     const known = account.historyThrough ?? null;
     const complete = known !== null && known > today ? today : known;
-    const last = complete !== null && complete > span.last ? complete : span.last;
-    if (from === null || span.first > from) from = span.first;
+    const recorded = account.historyFrom ?? null;
+    const first = recorded !== null && complete !== null ? recorded : span.first;
+    const last =
+      complete !== null && (recorded !== null || complete > span.last) ? complete : span.last;
+    if (from === null || first > from) from = first;
     if (through === null || last < through) through = last;
   }
   return from === null || through === null ? null : { from, through };

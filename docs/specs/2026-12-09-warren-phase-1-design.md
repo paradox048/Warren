@@ -471,6 +471,11 @@ one of them is already stored.
   move the date forward. A snapshot is written on import and on manual edit.
   For an account with a healthy connection the provider's balance always wins.
 
+Where a provider keeps the account up to date its balance wins; that holds only while
+the connection is healthy and this server is set up to fetch from that provider. For an
+investment account an import adds cash transactions only and never changes holdings;
+the typed account value is what keeps its figure current.
+
 ### 13.5 Disconnecting
 
 `DELETE /connections/:id` revokes and deletes the provider token and sets the
@@ -479,6 +484,8 @@ that history survives and statements can still be imported. Adding
 `?purge=true` also deletes the connection's accounts and everything under them.
 
 Connection statuses: `healthy`, `degraded`, `needs_reconnect`, `disconnected`.
+
+Disconnecting resolves that connection's open sign-in and failing alerts.
 
 ### 13.6 Transfer pairing (tightens 5.3)
 
@@ -576,11 +583,16 @@ by more than the tolerance without a charge.
   that is overdue, or expected on or after today and **before** the horizon.
   The horizon day itself is excluded: a charge due on payday is paid from the
   new pay.
-- **Horizon.** Take the counted income series with the largest amount. If its
-  next expected date is after today, that is the horizon. If it is today or
-  overdue within tolerance (pay is due but has not posted), the horizon is
-  tomorrow. Past the tolerance, roll forward by whole intervals. With no
-  counted income, the horizon is the first day of next month.
+- **Horizon.** The main pay is the regular pay: among counted income series
+  that come weekly, every two weeks or monthly, the one that brings in the
+  most over a month (its amount spread over a month, not its single amount).
+  A deposit that comes every three months or once a year is never the main
+  pay, however large. If the main pay's next expected date is after today,
+  that is the horizon. If it is today or overdue within tolerance (pay is due
+  but has not posted), the horizon is tomorrow. Past the tolerance, roll
+  forward by whole intervals. With no counted income, or only quarterly or
+  yearly income, the horizon is the first day of next month, and such a
+  deposit expected before it is "expected" like any second income (14.2).
 - **Look-ahead.** Thirty days starting today. It contains every committed
   occurrence and every expected deposit from any counted income series, in date
   order, with a running balance that starts at spendable now. The lowest point
@@ -594,6 +606,11 @@ by more than the tolerance without a charge.
 A temporary failure sets `degraded`. After three in a row the connection stays
 `degraded` and an alert offers a statement import. `needs_reconnect` is used
 only for login or authorisation errors. A successful sync resets the count.
+
+A connection whose provider is not set up on this server is never called up to date,
+whatever its stored status: it says Warren cannot fetch from it here, shows when data
+last arrived, offers the statement import, and its accounts count as not updating.
+"Up to date" is said only when data arrived in the last three days.
 
 ### 13.10 Data model additions (extends 6)
 
@@ -682,10 +699,10 @@ is covered.
 
 | State | Headline |
 |---|---|
-| Covered, payday horizon | "Everything is covered until <weekday>'s pay." |
+| Covered, payday horizon | "Everything is covered until <weekday>'s pay." When payday is more than six days away: "until your pay on <month day>." |
 | Covered, pay due but not posted | "Everything is covered. Your pay is due." |
 | Covered, no known income | "Everything is covered until the end of <month>." |
-| Shortfall | "You are $X short before <weekday>'s pay." (or "before the end of <month>") |
+| Shortfall | "You are $X short before <weekday>'s pay." (or "before your pay on <month day>" when more than six days away, or "before the end of <month>") |
 | No spending account | An invitation to add or import an account |
 
 Under the headline Home always shows the sum, so the figure can be checked:
@@ -693,11 +710,15 @@ each spending account's balance (with "as of <date>" when it is more than a
 day old), minus what is spoken for before the horizon, plus each deposit
 expected before the horizon from an income other than the main pay
 ("+ $600.00 expected from <name>, Tuesday"), minus anything set aside, equals
-spare. The terms printed always add up to the spare figure printed.
+spare. The terms printed always add up to the spare figure printed. The
+result reads "spare until <weekday>", or "spare until <month day>" when payday
+is more than six days away.
 
 More than three accounts collapse to one total. The total is a button that
 opens a list of each account: its name, its balance and the date of that
-balance. The list opens over the page, so nothing else moves. More than three
+balance. The list opens over the page, so nothing else moves. Opening it
+moves focus into the list so the keyboard can scroll it; Escape closes it and
+returns focus to the button. More than three
 expected deposits collapse to one total ("expected from 4 deposits"). Below
 the sum: how many regular charges the figure is based on and how many are
 waiting for a yes or no.
@@ -744,6 +765,9 @@ with the new lowest point, or with how much the user would be short and when.
   occurrence added.
 - The result is stated as arithmetic ("your lowest point is", "you would be
   short"), never as a recommendation.
+- The sentence is worded from the same test as the headline (14.12, "The
+  30-day sentence"): a purchase that would make the headline say short is
+  reported as short by that same amount.
 
 ### 14.7 Usual pace
 
@@ -784,7 +808,8 @@ broken connection links to the place on Accounts where it can be fixed.
 - Expected pay is a dashed vertical line with a label. The largest outflow is
   labelled.
 - Exactly one marker on the line: the lowest point, with its amount. Charges
-  are not marked on the line.
+  are not marked on the line. When the line counts a deposit that is due and
+  has not arrived, the marker says so ("Lowest: $X if what is due arrives").
 - Beneath the plot, on the same time axis, a bar per day with money in above a
   baseline and money out below it, sized by amount. A what-if purchase is a bar
   in the accent colour.
@@ -845,12 +870,36 @@ These were found by review of the finished code and are now how Warren behaves.
   separate Investments screen.
 - **Each regular charge has its own page:** every time it was charged, price changes,
   rename, change of kind, cancel, and "this does not repeat", each with an undo.
-- **History complete through.** Each account records the date through which its
-  transactions are known to be complete: the day of its last successful sync, or the
-  end of the latest imported statement (the file's closing-balance date or its latest
-  row, never after today). A typed balance never sets it. Kept uses this date, so a
-  statement-only account with a quiet week no longer hides the newest pay period. A CSV
-  states no end date, so it counts only up to its latest row.
+- **History held.** Each account records the stretches of days for which its
+  transactions are known to be complete. A statement proves only the days it covers:
+  the range the file states (OFX DTSTART to DTEND, widened to its first and last row),
+  or its first row to its last when it states none, as a CSV does; never after today.
+  The date of the file's balance is not used: for a download of a chosen range it is
+  the day of the download. A sync proves through the day it ran; one that carries on
+  from the last sync extends what is held, and one that starts over begins at the
+  oldest transaction the provider sends. Stretches that overlap or touch are joined;
+  days between two statements that were never imported stay uncovered until they are,
+  in whatever order the files arrive. Kept uses the newest stretch, so quiet days
+  inside a statement count and a gap between statements never does. A typed balance
+  never changes any of this.
+- **The 30-day sentence follows the headline's test.** The sentence beside the chart,
+  with or without a what-if, is worked out by the server (`outlook`) and only worded by
+  the browser. Before the horizon it is the headline's own shortfall and amount. It
+  never counts a deposit that is due and has not arrived, although the line still draws
+  it; when the line holds such a deposit a second sentence says so ("The line counts
+  $500.00 from <name>, which is due and has not arrived. The figures here do not.").
+  Covered until the horizon but below zero later in the thirty days reads "Later, you
+  go $X below zero on <day>."
+- **A deposit that arrives ahead of its date is not expected again.** An expected
+  deposit is dropped when its account already holds an inflow from the same merchant,
+  within 15% of the amount, dated after the last deposit the series knows, not after
+  today, and nearer to this expected date than to the one before it. It is then in the
+  balance and is credited nowhere else: not in spare, the shortfall test or the line.
+  For the main pay the horizon moves to the payday after it. Transfers and deposits
+  that belong to another series never count as the arrival.
+- **Kept, when later periods are hidden,** says what will show them: a sync, or a
+  statement, that reaches past the end of the pay period. It does not promise that
+  importing a newer file is enough.
 - **A broken connection always shows both ways forward:** sign in again, when that
   kind of institution can be connected here, and import a statement instead. Accounts
   under it show how old their balance is.

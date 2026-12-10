@@ -56,7 +56,12 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const user = session.data;
   // Says "up to date" only when it is true; otherwise how many are not, and where to fix it.
-  const line = accountsLine(accounts.data?.accounts ?? [], connections.data?.connections);
+  // A connection this server has no keys for fetches nothing, and counts as not updating.
+  const line = accountsLine(
+    accounts.data?.accounts ?? [],
+    connections.data?.connections,
+    connections.data?.available,
+  );
 
   return (
     <div className="flex min-h-screen flex-wrap">

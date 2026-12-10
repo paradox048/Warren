@@ -2,6 +2,7 @@ import { apiErrorSchema } from "@warren/core";
 import {
   createConnection,
   getConnectionForSync,
+  insertNewTransactions,
   listAccounts,
   listAllTransactions,
   listSeries,
@@ -860,6 +861,7 @@ describe("cash flow, set aside, what-if and kept", () => {
       expect(fine.body.projection).toMatchObject({
         shortfall: false,
         headline: { state: "covered_until_payday" },
+        outlook: { state: "above_zero", unpostedCount: 0 },
       });
       expect(
         fine.body.projection.lookAhead.some(
@@ -870,9 +872,11 @@ describe("cash flow, set aside, what-if and kept", () => {
       const short = await t.call(whatIfRoute.POST, "POST", "/cash-flow/what-if", {
         json: { amount: 250000, date: TODAY },
       });
+      // The card's sentence is worded from the same figure as the headline.
       expect(short.body.projection).toMatchObject({
         shortfall: true,
         headline: { state: "short", shortBy: 250000 - 204147 },
+        outlook: { state: "short", amount: 250000 - 204147, unpostedTotal: 0 },
       });
       // Asking changed nothing.
       expect((await t.call(cashFlowRoute.GET, "GET", "/cash-flow")).body.projection).toMatchObject({
@@ -890,6 +894,38 @@ describe("cash flow, set aside, what-if and kept", () => {
           (await t.call(whatIfRoute.POST, "POST", "/cash-flow/what-if", { json })).status,
         ).toBe(400);
       }
+    }, demo),
+  );
+
+  test(
+    "pay that has already posted ahead of its date is not expected again, here or in a what-if",
+    apiTest(async (t) => {
+      const pay = (await listSeries(t.db, t.alice))
+        .filter((s) => s.kind === "income")
+        .sort((x, y) => y.amount - x.amount)[0];
+      if (!pay) throw new Error("The demo household has no pay");
+      // Due Friday 2026-12-11; it posts on the Sunday before, outside its tolerance.
+      await insertNewTransactions(t.db, t.alice, pay.accountId, [
+        {
+          date: "2026-12-06",
+          amount: pay.amount,
+          currency: pay.currency,
+          description: pay.merchant,
+          merchant: pay.merchant,
+          source: "import",
+        },
+      ]);
+      const { body } = await t.call(cashFlowRoute.GET, "GET", "/cash-flow");
+      expect(body.projection).toMatchObject({ horizon: "2026-12-25", horizonReason: "payday" });
+      expect(
+        body.projection.lookAhead.some(
+          (i: { kind: string; date: string }) => i.kind === "income" && i.date === "2026-12-11",
+        ),
+      ).toBe(false);
+      const tried = await t.call(whatIfRoute.POST, "POST", "/cash-flow/what-if", {
+        json: { amount: 1000, date: "2026-12-10" },
+      });
+      expect(tried.body.projection.horizon).toBe("2026-12-25");
     }, demo),
   );
 

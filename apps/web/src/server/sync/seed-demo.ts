@@ -5,6 +5,7 @@ import {
   insertNewTransactions,
   listAccounts,
   listRates,
+  recordHistory,
   recordHomeVisit,
   replaceHoldings,
   saveRates,
@@ -37,8 +38,6 @@ export async function seedDemo(db: Executor, userId: string, today: IsoDate): Pr
         currency: account.currency,
         balance: account.balance,
         balanceAsOf: account.balanceAsOf,
-        // The household is written whole, up to today: nothing newer is missing.
-        historyThrough: today,
         isSpending: account.isSpending,
       });
       idOf.set(account.id, created.id);
@@ -61,6 +60,10 @@ export async function seedDemo(db: Executor, userId: string, today: IsoDate): Pr
           source: "import" as const,
         })),
       );
+      // The household is written whole, from each account's first transaction up to
+      // today: nothing in between or newer is missing.
+      const first = rows.reduce<IsoDate>((min, t) => (t.date < min ? t.date : min), today);
+      await recordHistory(tx, userId, accountId, { from: first, through: today });
       await replaceHoldings(
         tx,
         userId,

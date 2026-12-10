@@ -47,7 +47,13 @@ export function parseCibcCsv(text: string): ParsedStatement {
     rows.push({ date, description, amount: debit !== null ? -debit : (credit as number) });
   });
   if (rows.length === 0) throw new StatementError("The file has no transactions in it");
-  return { format: "cibc-csv", rows, currency: null, balance: null };
+  return {
+    format: "cibc-csv",
+    rows,
+    currency: null,
+    balance: null,
+    period: { start: null, end: null },
+  };
 }
 
 /** Splits one CSV line, honouring double-quoted fields and doubled quotes inside them. */

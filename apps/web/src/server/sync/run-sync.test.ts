@@ -197,6 +197,75 @@ describe("runSync", () => {
       expect(await listAccounts(tx, userId)).toMatchObject([{ historyThrough: "2026-12-10" }]);
     }));
 
+  test("a sync that carries on from a cursor extends the history held, however long it has been", () =>
+    withRollback(async (tx) => {
+      const { userId, connectionId, fake, deps } = await setUp(tx);
+      fake.page(null, { added: history, removed: [], cursor: "c1", hasMore: false });
+      await runSync(tx, deps, userId, connectionId);
+      // From the oldest transaction the provider sent, through the day of the sync.
+      expect(await listAccounts(tx, userId)).toMatchObject([
+        { historyFrom: "2026-08-10", historyThrough: TODAY },
+      ]);
+
+      // Three weeks without a sync. The cursor brings everything since, so nothing is missing.
+      fake.page("c1", {
+        added: [row("p4", "2026-12-24", 240000, "PAYROLL DEPOSIT NORTHWIND")],
+        removed: [],
+        cursor: "c2",
+        hasMore: false,
+      });
+      await runSync(tx, { ...deps, today: "2026-12-30" }, userId, connectionId);
+      expect(await listAccounts(tx, userId)).toMatchObject([
+        { historyFrom: "2026-08-10", historyThrough: "2026-12-30" },
+      ]);
+    }));
+
+  test("a sync from the start that begins after the held history stops does not join it", () =>
+    withRollback(async (tx) => {
+      const { userId, connectionId, fake, deps } = await setUp(tx);
+      fake.page(null, { added: history, removed: [], cursor: "c1", hasMore: false });
+      await runSync(tx, deps, userId, connectionId);
+
+      // The user disconnects, and months later signs in again to a new connection at the
+      // bank, which only keeps the last few weeks.
+      await disconnectConnection(tx, userId, connectionId);
+      await reconnect(tx, userId, connectionId, "sealed-new", "item-2");
+      const later = { ...deps, today: "2027-04-20" };
+      fake.page(null, {
+        added: [row("x1", "2027-04-02", -1899, "NETFLIX.COM")],
+        removed: [],
+        cursor: "d1",
+        hasMore: false,
+      });
+      await runSync(tx, later, userId, connectionId);
+      // December to March was never fetched, so the history "kept" may use starts in April.
+      expect(await listAccounts(tx, userId)).toMatchObject([
+        { historyFrom: "2027-04-02", historyThrough: "2027-04-20" },
+      ]);
+    }));
+
+  test("a sync from the start that reaches back into the held history joins it", () =>
+    withRollback(async (tx) => {
+      const { userId, connectionId, fake, deps } = await setUp(tx);
+      fake.page(null, { added: history, removed: [], cursor: "c1", hasMore: false });
+      await runSync(tx, deps, userId, connectionId);
+      await disconnectConnection(tx, userId, connectionId);
+      await reconnect(tx, userId, connectionId, "sealed-new", "item-2");
+      fake.page(null, {
+        added: [
+          row("y1", "2026-11-27", 240000, "PAYROLL DEPOSIT NORTHWIND"),
+          row("y2", "2026-12-11", 240000, "PAYROLL DEPOSIT NORTHWIND"),
+        ],
+        removed: [],
+        cursor: "d1",
+        hasMore: false,
+      });
+      await runSync(tx, { ...deps, today: "2026-12-20" }, userId, connectionId);
+      expect(await listAccounts(tx, userId)).toMatchObject([
+        { historyFrom: "2026-08-10", historyThrough: "2026-12-20" },
+      ]);
+    }));
+
   test("a provider error leaves the data untouched and records a plain reason", () =>
     withRollback(async (tx) => {
       const { userId, connectionId, fake, deps } = await setUp(tx);

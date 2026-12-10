@@ -6,8 +6,15 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ConnectionsCard } from "@/components/connections-card";
 import { Button, Card, cx, Failed, H2, Loading, PageTitle } from "@/components/ui";
 import { api, errorMessage, keys } from "@/lib/api";
-import { accountAnchor, balanceAge, freshness, type Freshness } from "@/lib/connection-health";
+import {
+  accountAnchor,
+  balanceAge,
+  freshness,
+  notUpdating,
+  type Freshness,
+} from "@/lib/connection-health";
 import { balanceLabel, moneyIn, onDay, plural } from "@/lib/format";
+import { fetchToday, todayKey } from "@/lib/today";
 
 const field = "min-h-11 rounded-control border border-edge bg-surface px-3 text-ink";
 
@@ -48,7 +55,10 @@ const importFileId = (accountId: string) => `import-file-${accountId}`;
 export default function AccountsPage() {
   const accounts = useQuery({ queryKey: keys.accounts, queryFn: api.accounts.list });
   const holdings = useQuery({ queryKey: keys.holdings, queryFn: api.holdings.list });
-  const cashFlow = useQuery({ queryKey: keys.cashFlow, queryFn: api.cashFlow.get });
+  // Today's date comes from its own small request, not from the cash-flow projection:
+  // that one fails when an exchange rate is missing, and importing a statement, the way
+  // out of most trouble on this page, must not fail with it.
+  const day = useQuery({ queryKey: todayKey, queryFn: fetchToday });
   const connections = useQuery({ queryKey: keys.connections, queryFn: api.connections.list });
 
   // Which accounts have their statement import open, and the one the user was just sent to.
@@ -75,7 +85,7 @@ export default function AccountsPage() {
 
   // A link from Home or the navigation names a connection or an account. The page's
   // data arrives after the browser has looked for it, so go there once it is on screen.
-  const ready = accounts.isSuccess && !connections.isPending && !cashFlow.isPending;
+  const ready = accounts.isSuccess && !connections.isPending && !day.isPending;
   const arrived = useRef(false);
   useEffect(() => {
     if (!ready || arrived.current) return;
@@ -92,10 +102,21 @@ export default function AccountsPage() {
     return <Failed message={errorMessage(accounts.error)} retry={() => void accounts.refetch()} />;
 
   const all = accounts.data.accounts;
-  const today = cashFlow.data?.projection.today;
+  const today = day.data?.today;
   const known = connections.data?.connections;
   const available = connections.data?.available ?? [];
   const canConnect = available.includes("plaid") || available.includes("snaptrade");
+  // Until the connections are known, nothing is called out of date. A connection this
+  // server has no keys for counts as not updating. Without today's date the age of a
+  // balance cannot be judged, but whether anything is updating it still can.
+  const stateOf = (account: Account): Freshness =>
+    !known
+      ? "current"
+      : today
+        ? freshness(account, known, today, connections.data?.available)
+        : notUpdating(account, known, connections.data?.available)
+          ? "paused"
+          : "current";
   const held = new Map<string, Holding[]>();
   for (const holding of holdings.data?.holdings ?? []) {
     held.set(holding.accountId, [...(held.get(holding.accountId) ?? []), holding]);
@@ -136,8 +157,7 @@ export default function AccountsPage() {
                   account={account}
                   holdings={held.get(account.id) ?? []}
                   today={today}
-                  // Until the connections are known, nothing is called out of date.
-                  state={known && today ? freshness(account, known, today) : "current"}
+                  state={stateOf(account)}
                   importing={importing.has(account.id)}
                   onToggleImport={() => toggleImport(account.id)}
                 />
@@ -226,6 +246,8 @@ function AccountRow({
         : "other",
   );
   const registered = REGISTERED[account.registeredType];
+  // The newest date any of the holdings was read on.
+  const heldAsOf = holdings.reduce((latest, h) => (h.asOf > latest ? h.asOf : latest), "");
   // An account whose connection has stopped can always be kept up by statement (spec 13.4).
   const canImport =
     state !== "current" ||
@@ -249,14 +271,14 @@ function AccountRow({
               ? `. Balance as of ${onDay(account.balanceAsOf, today).replace(/^on /, "")}`
               : ""}
           </span>
-          {state !== "current" && today ? (
+          {state !== "current" ? (
             <span
               className={cx(
                 "text-[13px]",
                 state === "stale" ? "font-semibold text-attention" : "text-muted",
               )}
             >
-              {balanceAge(account.balanceAsOf, today)}. Not updating.
+              {today ? `${balanceAge(account.balanceAsOf, today)}. ` : ""}Not updating.
             </span>
           ) : null}
         </span>
@@ -288,9 +310,20 @@ function AccountRow({
           {errorMessage(toggle.error)}
         </p>
       ) : null}
+      {/* Holdings only change when a connection fetches them, so their date is shown
+          whenever nothing is fetching. */}
+      {holdings.length > 0 && state !== "current" ? (
+        <p className="m-0 mt-3 max-w-[62ch] text-[13px] text-muted">
+          Holdings last updated {today ? onDay(heldAsOf, today) : `on ${heldAsOf}`}. Importing a
+          statement does not update them.
+        </p>
+      ) : null}
       {holdings.length > 0 ? (
         <ul
-          className="m-0 mt-3 list-none rounded-control bg-ground px-4 py-1"
+          className={cx(
+            "m-0 list-none rounded-control bg-ground px-4 py-1",
+            state === "current" ? "mt-3" : "mt-1.5",
+          )}
           aria-label={`Holdings in ${account.name}`}
         >
           {[...holdings]
@@ -312,24 +345,30 @@ function AccountRow({
             ))}
         </ul>
       ) : null}
-      {importing && today ? <ImportStatement account={account} today={today} /> : null}
+      {importing ? <ImportStatement account={account} today={today} /> : null}
     </li>
   );
 }
 
-function ImportStatement({ account, today }: { account: Account; today: string }) {
+/**
+ * The import form. It is shown whether or not today's date is known: the file alone can
+ * always be sent. Only a typed balance needs the date, because it is recorded as today's.
+ */
+function ImportStatement({ account, today }: { account: Account; today: string | undefined }) {
   const refresh = useRefreshAll();
   const [problem, setProblem] = useState("");
   const send = useMutation({
-    mutationFn: ({ file, balance }: { file: File; balance: number | null }) =>
-      api.accounts.importStatement(
-        account.id,
-        file,
-        balance === null ? undefined : { amount: balance, asOf: today },
-      ),
+    mutationFn: ({
+      file,
+      balance,
+    }: {
+      file: File;
+      balance: { amount: number; asOf: string } | null;
+    }) => api.accounts.importStatement(account.id, file, balance ?? undefined),
     onSuccess: refresh,
   });
   const owed = LIABILITY_TYPES.includes(account.type);
+  const invested = account.type === "investment";
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -341,9 +380,19 @@ function ImportStatement({ account, today }: { account: Account; today: string }
       return setProblem("Choose a statement file first.");
     if (typed.trim() !== "" && balance === null)
       return setProblem("That balance is not an amount.");
+    if (balance !== null && today === undefined)
+      return setProblem(
+        "Warren could not get today's date, so it cannot take a balance just now. Clear the balance to import the file alone, or try again in a moment.",
+      );
     setProblem("");
-    // A debt is stored as a negative balance, whichever way it was typed.
-    send.mutate({ file, balance: balance === null ? null : owed ? -Math.abs(balance) : balance });
+    send.mutate({
+      file,
+      balance:
+        balance === null || today === undefined
+          ? null
+          : // A debt is stored as a negative balance, whichever way it was typed.
+            { amount: owed ? -Math.abs(balance) : balance, asOf: today },
+    });
   }
 
   return (
@@ -360,17 +409,28 @@ function ImportStatement({ account, today }: { account: Account; today: string }
           />
         </label>
         <label className="flex flex-[0_1_200px] flex-col gap-1.5 font-semibold">
-          {owed ? "Owed today (optional)" : "Balance today (optional)"}
+          {owed
+            ? "Owed today (optional)"
+            : invested
+              ? "Account value today (optional)"
+              : "Balance today (optional)"}
           <input className={field} name="balance" inputMode="decimal" placeholder="0.00" />
         </label>
         <Button type="submit" variant="primary" disabled={send.isPending}>
           {send.isPending ? "Importing…" : "Import"}
         </Button>
       </div>
-      <p className="m-0 text-[13px] text-muted">
+      <p className="m-0 max-w-[62ch] text-[13px] text-muted">
         A CSV, OFX or QFX file downloaded from your bank. Importing the same statement twice is
-        safe: rows Warren already has are skipped.
+        safe: rows Warren already has are skipped. Leave no days out between one statement and the
+        next: Warren only counts a pay period when it holds every day of it.
       </p>
+      {invested ? (
+        <p className="m-0 max-w-[62ch] text-[13px] text-muted">
+          For an investment account a statement adds cash transactions only. It does not update
+          holdings. Type the account&rsquo;s value above to keep that figure current.
+        </p>
+      ) : null}
       <p
         aria-live="polite"
         className={`m-0 ${problem || send.isError ? "font-semibold text-shortfall" : "font-semibold"}`}

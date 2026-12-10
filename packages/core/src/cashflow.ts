@@ -1,4 +1,11 @@
-import { addDays, addInterval, daysBetween, startOfNextMonth, type IsoDate } from "./dates";
+import {
+  addDays,
+  addInterval,
+  daysBetween,
+  startOfNextMonth,
+  type Interval,
+  type IsoDate,
+} from "./dates";
 import { convertOn, type FxRate } from "./fx";
 import { displayMerchant } from "./merchants/normalise";
 import {
@@ -7,13 +14,21 @@ import {
   type Account,
   type RecurringSeries,
   type SeriesKind,
+  type Transaction,
 } from "./model";
 import { money } from "./money";
+import { SAME_AMOUNT_TOLERANCE } from "./recurring/detect";
 import { TOLERANCE_DAYS } from "./recurring/interval";
-import type { AlertDraft } from "./recurring/reconcile";
+import { monthlyAmount, type AlertDraft } from "./recurring/reconcile";
 
 /** How many days ahead the look-ahead shows. */
 export const LOOK_AHEAD_DAYS = 30;
+
+/**
+ * How often a deposit must come to be the pay that sets the horizon (spec 13.8). A
+ * deposit that comes every three months or once a year never is, however large.
+ */
+export const REGULAR_PAY_INTERVALS: readonly Interval[] = ["weekly", "biweekly", "monthly"];
 
 export type HorizonReason =
   /** The horizon is the next expected payday. */
@@ -68,6 +83,11 @@ export interface CashFlowProjection {
   readonly spare: number;
   /** Everything expected in the next thirty days, in order, with a running balance. */
   readonly lookAhead: readonly ProjectedItem[];
+  /**
+   * The lowest point of the look-ahead line and its date. The line draws every expected
+   * deposit, including one that is due and has not arrived, so this is what the chart
+   * marks and not what any sentence should claim. Sentences use `outlookFor`.
+   */
   readonly lowestBalance: number;
   readonly lowestBalanceDate: IsoDate;
   /**
@@ -76,6 +96,21 @@ export interface CashFlowProjection {
    * on a later day is credited from that day.
    */
   readonly lowestBeforeHorizon: number;
+  /** The day the balance in the shortfall test is at that lowest; today when it never dips. */
+  readonly lowestBeforeHorizonDate: IsoDate;
+  /**
+   * The lowest point of the next thirty days by the shortfall test's rule: the look-ahead
+   * line without the deposits in `unpostedIncome`. Before the horizon it is the same
+   * balance as the shortfall test.
+   */
+  readonly lowestCounted: number;
+  readonly lowestCountedDate: IsoDate;
+  /**
+   * Deposits that are due today or overdue and have not arrived. The look-ahead line
+   * draws them at today; the shortfall test and spare do not count them.
+   */
+  readonly unpostedIncome: readonly ProjectedItem[];
+  readonly unpostedIncomeTotal: number;
   /** That balance goes below zero before the horizon. */
   readonly shortfall: boolean;
   /** There is a shortfall, and there would be none if the set-aside money were used. */
@@ -98,7 +133,17 @@ export interface CashFlowInput {
   readonly setAside?: number;
   /** One extra outflow to try out (spec 14.6). Nothing about it is stored. */
   readonly hypothetical?: Hypothetical;
+  /**
+   * Posted transactions, used only to see that an expected deposit has already arrived
+   * ahead of its date (spec 14.12). Without them every expected deposit is still expected.
+   */
+  readonly transactions?: readonly PostedTransaction[];
 }
+
+export type PostedTransaction = Pick<
+  Transaction,
+  "accountId" | "date" | "amount" | "currency" | "merchant" | "seriesId" | "transferPairId"
+>;
 
 export interface Hypothetical {
   readonly date: IsoDate;
@@ -108,8 +153,11 @@ export interface Hypothetical {
 }
 
 interface Occurrence {
+  /** Where the occurrence is placed: its expected date, or today when it is overdue. */
   readonly date: IsoDate;
   readonly overdue: boolean;
+  /** The date the schedule gives: the last one seen plus whole intervals. */
+  readonly expected: IsoDate;
 }
 
 /**
@@ -132,9 +180,44 @@ export function upcomingOccurrences(
     const overdue = expected < today;
     const date = overdue ? today : expected;
     if (date >= end) break;
-    out.push({ date, overdue });
+    out.push({ date, overdue, expected });
   }
   return out;
+}
+
+/**
+ * True when a deposit a series still expects on `expected` is already in the account
+ * (spec 14.12). A deposit that posts earlier than the tolerance is not joined to its
+ * series, so the series goes on expecting it while the money is already in the balance.
+ *
+ * It has arrived when the series' account holds an inflow from the same merchant, of
+ * about the same amount, dated after the last deposit the series knows and nearer to
+ * this expected date than to the one before it.
+ */
+export function hasArrived(
+  series: Pick<
+    RecurringSeries,
+    "id" | "accountId" | "merchant" | "amount" | "currency" | "lastDate" | "interval"
+  >,
+  expected: IsoDate,
+  today: IsoDate,
+  transactions: readonly PostedTransaction[],
+): boolean {
+  const previous = addInterval(expected, series.interval, -1);
+  const gap = daysBetween(previous, expected);
+  return transactions.some(
+    (t) =>
+      t.accountId === series.accountId &&
+      t.amount > 0 &&
+      t.transferPairId === null &&
+      (t.seriesId === null || t.seriesId === series.id) &&
+      t.merchant === series.merchant &&
+      t.currency === series.currency &&
+      t.date > series.lastDate &&
+      t.date <= today &&
+      Math.abs(daysBetween(t.date, expected)) * 2 < gap &&
+      Math.abs(t.amount - series.amount) <= series.amount * SAME_AMOUNT_TOLERANCE,
+  );
 }
 
 /**
@@ -162,17 +245,28 @@ export function projectCashFlow(input: CashFlowInput): CashFlowProjection {
   );
   const outgoing = counted.filter((s) => s.kind !== "income");
 
-  // Horizon: the next payday of the largest regular income.
+  // A deposit that has already posted ahead of its date is not expected again.
+  const posted = input.transactions ?? [];
+  const stillExpected = (s: RecurringSeries, end: IsoDate) => {
+    const all = upcomingOccurrences(s, today, end);
+    if (s.kind !== "income" || posted.length === 0) return all;
+    return all.filter((occurrence) => !hasArrived(s, occurrence.expected, today, posted));
+  };
+
+  // Horizon: the next payday of the regular pay. That is the income that brings in the
+  // most over a month among those paid monthly or more often, so a larger deposit that
+  // comes once a quarter or once a year never pushes the horizon months out. With no
+  // such income the horizon is the end of the month, as it is with no income at all.
   const lookAheadEnd = addDays(today, LOOK_AHEAD_DAYS);
   let horizon = startOfNextMonth(today);
   let horizonReason: HorizonReason = "month_end";
   let incomeSeriesId: string | null = null;
-  const mainIncome = [...income].sort(
-    (a, b) =>
-      toDisplay(b.amount, b.currency) - toDisplay(a.amount, a.currency) || a.id.localeCompare(b.id),
-  )[0];
+  const perMonth = (s: RecurringSeries) => toDisplay(monthlyAmount(s), s.currency);
+  const mainIncome = income
+    .filter((s) => REGULAR_PAY_INTERVALS.includes(s.interval))
+    .sort((a, b) => perMonth(b) - perMonth(a) || a.id.localeCompare(b.id))[0];
   if (mainIncome) {
-    const next = upcomingOccurrences(mainIncome, today, addDays(today, 400))[0];
+    const next = stillExpected(mainIncome, addDays(today, 100))[0];
     if (next) {
       incomeSeriesId = mainIncome.id;
       if (next.date > today) {
@@ -210,7 +304,7 @@ export function projectCashFlow(input: CashFlowInput): CashFlowProjection {
   }
   for (const s of [...income, ...outgoing]) {
     const isIncome = s.kind === "income";
-    for (const occurrence of upcomingOccurrences(s, today, end)) {
+    for (const occurrence of stillExpected(s, end)) {
       pending.push({
         seriesId: s.id,
         label: s.displayName ?? displayMerchant(s.merchant),
@@ -236,12 +330,17 @@ export function projectCashFlow(input: CashFlowInput): CashFlowProjection {
   let lowestBalance = balance;
   let lowestBalanceDate = today;
   let lowestBeforeHorizon = balance;
+  let lowestBeforeHorizonDate = today;
+  let lowestCounted = balance;
+  let lowestCountedDate = today;
   // The shortfall test, unlike the look-ahead line, never counts a deposit placed at
   // today: it is due or overdue and has not posted, so charges are measured against the
   // money actually held until it shows up in the account. A deposit expected on a later
   // day counts from that day. Spare follows the same rule, so without a what-if purchase
   // the balance this test ends on is spare.
   let tested = balance;
+  // The look-ahead line by the same rule: every item except a deposit that has not posted.
+  let countedBalance = balance;
   const timeline: ProjectedItem[] = pending.map((entry) => {
     const { seriesId, label, kind, date, amount, overdue } = entry;
     const item = { seriesId, label, kind, date, amount, overdue };
@@ -253,7 +352,17 @@ export function projectCashFlow(input: CashFlowInput): CashFlowProjection {
     const unposted = item.kind === "income" && item.date === today;
     if (item.date < horizon && !unposted) {
       tested += item.amount;
-      if (tested < lowestBeforeHorizon) lowestBeforeHorizon = tested;
+      if (tested < lowestBeforeHorizon) {
+        lowestBeforeHorizon = tested;
+        lowestBeforeHorizonDate = item.date;
+      }
+    }
+    if (!unposted) {
+      countedBalance += item.amount;
+      if (item.date < lookAheadEnd && countedBalance < lowestCounted) {
+        lowestCounted = countedBalance;
+        lowestCountedDate = item.date;
+      }
     }
     return { ...item, balanceAfter: balance };
   });
@@ -271,6 +380,7 @@ export function projectCashFlow(input: CashFlowInput): CashFlowProjection {
   );
   const expectedIncomeTotal = expectedIncome.reduce((total, item) => total + item.amount, 0);
   const leftToSpend = spendableNow - committedTotal + expectedIncomeTotal;
+  const unpostedIncome = timeline.filter((item) => item.kind === "income" && item.date === today);
 
   return {
     currency,
@@ -290,6 +400,11 @@ export function projectCashFlow(input: CashFlowInput): CashFlowProjection {
     lowestBalance,
     lowestBalanceDate,
     lowestBeforeHorizon,
+    lowestBeforeHorizonDate,
+    lowestCounted,
+    lowestCountedDate,
+    unpostedIncome,
+    unpostedIncomeTotal: unpostedIncome.reduce((total, item) => total + item.amount, 0),
     shortfall: lowestBeforeHorizon < 0,
     shortfallOnlyFromSetAside: lowestBeforeHorizon < 0 && lowestBeforeHorizon + setAside >= 0,
     spendingAccountCount: spending.size,
@@ -356,4 +471,68 @@ export function headlineFor(projection: CashFlowProjection): Headline {
         ? "covered_pay_due"
         : "covered_until_month_end";
   return { state, until, shortBy: 0 };
+}
+
+export type OutlookState =
+  /** Below zero before the horizon: the headline's shortfall, with the same amount. */
+  | "short"
+  /** Covered until the horizon, and below zero later in the thirty days. */
+  | "short_later"
+  /** Never below zero in the thirty days. */
+  | "above_zero";
+
+export interface Outlook {
+  readonly state: OutlookState;
+  /**
+   * How far below zero the balance goes when `state` is "short" or "short_later";
+   * otherwise the lowest balance of the thirty days. Never negative.
+   */
+  readonly amount: number;
+  /** The day of that amount. */
+  readonly date: IsoDate;
+  /**
+   * Deposits the 30-day line draws although they are due and have not arrived. The
+   * amount above does not count them. Zero when there are none.
+   */
+  readonly unpostedTotal: number;
+  readonly unpostedCount: number;
+  /** The name of the deposit when there is exactly one, otherwise null. */
+  readonly unpostedLabel: string | null;
+}
+
+/**
+ * What the 30-day card says under the headline, with or without a what-if purchase
+ * (spec 14.6, 14.9). It comes from the same test as the headline: before the horizon it
+ * is the headline's own shortfall and amount, and nowhere does it count a deposit that
+ * is due and has not arrived. Worked out here so that no client does the arithmetic.
+ */
+export function outlookFor(projection: CashFlowProjection): Outlook {
+  const unposted = {
+    unpostedTotal: projection.unpostedIncomeTotal,
+    unpostedCount: projection.unpostedIncome.length,
+    unpostedLabel:
+      projection.unpostedIncome.length === 1 ? (projection.unpostedIncome[0]?.label ?? null) : null,
+  };
+  if (projection.shortfall) {
+    return {
+      state: "short",
+      amount: -projection.lowestBeforeHorizon,
+      date: projection.lowestBeforeHorizonDate,
+      ...unposted,
+    };
+  }
+  if (projection.lowestCounted < 0) {
+    return {
+      state: "short_later",
+      amount: -projection.lowestCounted,
+      date: projection.lowestCountedDate,
+      ...unposted,
+    };
+  }
+  return {
+    state: "above_zero",
+    amount: projection.lowestCounted,
+    date: projection.lowestCountedDate,
+    ...unposted,
+  };
 }

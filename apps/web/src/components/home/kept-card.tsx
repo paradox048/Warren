@@ -76,8 +76,9 @@ export function KeptCard() {
       </p>
       {latest ? null : (
         <p className="m-0 text-muted">
-          Later pay periods are not shown. At least one day-to-day account is not up to date that
-          far. Sync it, or import a newer statement.
+          Later pay periods are not shown yet. Each one shows once every day-to-day account has a
+          sync, or a statement, that reaches past its end. A statement counts up to its closing
+          date, or to its last transaction when the file gives none.
         </p>
       )}
 

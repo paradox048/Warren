@@ -158,10 +158,12 @@ export const accounts = pgTable(
     balance: money("balance").notNull().default(0),
     balanceAsOf: day("balance_as_of"),
     /**
-     * The last day through which the account's transactions are held in full: the day of
-     * its last successful sync or the end of the latest imported statement. Only ever
-     * moved forward, and never by a balance typed in by hand.
+     * The first and last day of the newest unbroken stretch of days for which the
+     * account's transactions are held in full. Worked out from `history_ranges` and kept
+     * here so that reading an account needs no join. Both are null until a sync or a
+     * statement import has said anything. Never set by a balance typed in by hand.
      */
+    historyFrom: day("history_from"),
     historyThrough: day("history_through"),
     isSpending: boolean("is_spending").notNull(),
     createdAt: createdAt(),
@@ -172,6 +174,27 @@ export const accounts = pgTable(
       .on(t.connectionId, t.providerAccountId)
       .where(sql`${t.providerAccountId} is not null`),
   ],
+);
+
+/**
+ * The stretches of days for which an account's transactions are held in full. Each
+ * statement import and each sync proves one stretch; stretches that touch or overlap are
+ * stored as one. Two rows for one account therefore always have a gap of days between
+ * them that nothing has covered yet.
+ */
+export const historyRanges = pgTable(
+  "history_ranges",
+  {
+    id: id(),
+    userId: userId(),
+    accountId: text("account_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    /** First and last day, both included. */
+    start: day("start").notNull(),
+    end: day("end").notNull(),
+  },
+  (t) => [index("history_ranges_account_idx").on(t.accountId)],
 );
 
 export const recurringSeries = pgTable(

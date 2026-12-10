@@ -4,6 +4,7 @@ import { z } from "zod";
 import { MULTIPART_OVERHEAD_BYTES } from "@/server/api/body";
 import { defineRoute, HttpError } from "@/server/api/handler";
 import { idParams } from "@/server/api/params";
+import { connectableSources } from "@/server/providers";
 import { ImportError, importStatement } from "@/server/sync/import-statement";
 
 /** A form field left empty means "not given". It is never read as a value such as zero. */
@@ -70,6 +71,9 @@ export const POST = defineRoute({
       const statement = parseStatement(body.bytes);
       return await importStatement(db, userId, params.id, statement, {
         today: server.today(),
+        // A connection this server has no keys for fetches nothing, so the import may
+        // set the balance even though the connection still reads as healthy.
+        available: connectableSources(),
         ...(body.balance !== undefined && body.balanceAsOf !== undefined
           ? { balance: body.balance, balanceAsOf: body.balanceAsOf }
           : {}),

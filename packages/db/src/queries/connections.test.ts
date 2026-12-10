@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import type { Tx } from "../client";
 import { createTestUser, withRollback } from "../testing/harness";
 import { listAccounts, upsertProviderAccount } from "./accounts";
+import { insertAlerts, listAlerts } from "./alerts";
 import {
   createConnection,
   disconnectConnection,
@@ -50,6 +51,60 @@ async function sync(tx: Tx, userId: string, connectionId: string, ids: string) {
   ]);
   return { chequing, card, written };
 }
+
+describe("disconnecting", () => {
+  test("resolves the alerts that asked the user to fix that connection, and no others", () =>
+    withRollback(async (tx) => {
+      const alice = await createTestUser(tx, "alice");
+      const mallory = await createTestUser(tx, "mallory");
+      const make = (userId: string, item: string) =>
+        createConnection(tx, userId, {
+          provider: "plaid",
+          institution: "Example Bank",
+          providerItemId: item,
+          accessTokenEnc: "sealed",
+        });
+      const gone = await make(alice, "item-1");
+      const kept = await make(alice, "item-2");
+      const theirs = await make(mallory, "item-3");
+      const trouble = (connectionId: string) => [
+        {
+          type: "needs_reconnect" as const,
+          connectionId,
+          dedupeKey: `needs_reconnect:${connectionId}:`,
+          message: "A connection needs you to sign in again.",
+        },
+        {
+          type: "connection_failing" as const,
+          connectionId,
+          dedupeKey: `connection_failing:${connectionId}:2026-12-09`,
+          message: "A connection has failed three times in a row.",
+        },
+      ];
+      await insertAlerts(tx, alice, [
+        ...trouble(gone.id),
+        ...trouble(kept.id),
+        { type: "shortfall", dedupeKey: "shortfall:2026-12-12", message: "Short before pay." },
+      ]);
+      await insertAlerts(tx, mallory, trouble(theirs.id));
+
+      // Another user's request disconnects nothing and resolves nothing.
+      expect(await disconnectConnection(tx, mallory, gone.id)).toBe(false);
+      expect(await listAlerts(tx, alice)).toHaveLength(5);
+
+      expect(await disconnectConnection(tx, alice, gone.id)).toBe(true);
+      const open = await listAlerts(tx, alice);
+      expect(open.map((a) => [a.type, a.connectionId]).sort()).toEqual(
+        [
+          ["connection_failing", kept.id],
+          ["needs_reconnect", kept.id],
+          ["shortfall", null],
+        ].sort(),
+      );
+      expect(await listAlerts(tx, alice, { includeResolved: true })).toHaveLength(5);
+      expect(await listAlerts(tx, mallory)).toHaveLength(2);
+    }));
+});
 
 describe("signing in again after a disconnect", () => {
   test("a new provider item is matched to the accounts and history already here", () =>

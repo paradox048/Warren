@@ -4,7 +4,7 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { addDays, type ProjectionView } from "@warren/core";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { fullDate, money, onDay, relativeDay } from "@/lib/format";
+import { fullDate, outlookText, relativeDay } from "@/lib/format";
 import { Card, cx, H2 } from "../ui";
 import { BalanceChart } from "./balance-chart";
 
@@ -35,15 +35,10 @@ export function NextThirtyDays({ projection }: { projection: ProjectionView }) {
 
   const trying = asked.cents > 0 && whatIf.data !== undefined;
   const shown = trying ? whatIf.data.projection : projection;
-  const low = shown.lowestBalance;
-  const short = low < 0;
-  const verdict = !trying
-    ? short
-      ? `You go ${money(-low)} below zero ${onDay(shown.lowestBalanceDate, shown.today)}.`
-      : `Lowest point: ${money(low)}, ${relativeDay(shown.lowestBalanceDate, shown.today)}. You stay above zero the whole way.`
-    : short
-      ? `With that, you would be ${money(-low)} short ${onDay(shown.lowestBalanceDate, shown.today)}.`
-      : `With that, your lowest point is ${money(low)}, ${relativeDay(shown.lowestBalanceDate, shown.today)}. Still covered.`;
+  // The sentence is worded from the server's own test, the one behind the headline. The
+  // line can sit higher than it says: it draws deposits that are due and not yet in.
+  const short = shown.outlook.state !== "above_zero";
+  const { verdict, note } = outlookText(shown.outlook, shown.today, trying);
 
   const picked = addDays(projection.today, day);
   const dayLabel = day <= 1 ? relativeDay(picked, projection.today) : fullDate(picked);
@@ -52,15 +47,16 @@ export function NextThirtyDays({ projection }: { projection: ProjectionView }) {
     <Card label="The next 30 days" large className="flex flex-col gap-3.5 pb-[22px]">
       <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1.5">
         <H2>The next 30 days</H2>
-        <p
-          aria-live="polite"
-          className={cx("n m-0", short ? "font-semibold text-shortfall" : "text-muted")}
-        >
-          {verdict}
-        </p>
+        <div aria-live="polite" className="flex flex-col gap-1">
+          <p className={cx("n m-0", short ? "font-semibold text-shortfall" : "text-muted")}>
+            {verdict}
+          </p>
+          {note ? <p className="n m-0 max-w-[60ch] text-[13px] text-muted">{note}</p> : null}
+        </div>
       </div>
 
       <BalanceChart
+        countsUnposted={shown.outlook.unpostedCount > 0}
         input={{
           today: shown.today,
           start: shown.spendableNow - shown.setAside,

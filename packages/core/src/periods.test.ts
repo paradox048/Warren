@@ -308,6 +308,59 @@ describe("keptByPeriod and how far each account's history reaches", () => {
     expect(starts(transactions, [current, through("2026-10-01")])).toHaveLength(4);
   });
 
+  test("a recorded stretch is the whole of an account's history: a hole before it is not covered", () => {
+    // September's card statement was imported earlier. Then only 2026-12-01 to 2026-12-09
+    // was imported: October and November were never held, whatever the first and last
+    // transactions suggest.
+    const transactions = [
+      ...fortnights,
+      pay("2026-12-04"),
+      t("card", "2026-09-03", -100),
+      t("card", "2026-09-28", -100),
+      t("card", "2026-12-02", -5000),
+    ];
+    const gap: Account & { historyFrom: string } = {
+      ...card,
+      historyFrom: "2026-12-01",
+      historyThrough: "2026-12-09",
+    };
+    expect(starts(transactions, [current, gap])).toEqual([]);
+    // With the months between imported as well, the stretches join into one.
+    const joined = { ...gap, historyFrom: "2026-09-01" };
+    expect(starts(transactions, [current, joined])).toEqual([
+      "2026-10-02",
+      "2026-10-16",
+      "2026-10-30",
+      "2026-11-13",
+      "2026-11-27",
+    ]);
+  });
+
+  test("a recorded stretch that stops before the last transaction is not stretched by it", () => {
+    // September was imported, then a file for December that does not join it. The
+    // newest stretch on record is still September's.
+    const transactions = [
+      ...fortnights,
+      t("card", "2026-09-03", -100),
+      t("card", "2026-12-02", -5000),
+    ];
+    const september = { ...card, historyFrom: "2026-09-01", historyThrough: "2026-09-30" };
+    expect(starts(transactions, [current, september])).toEqual([]);
+  });
+
+  test("a recorded stretch counts from its first day, before the account's first transaction", () => {
+    // The statement says it covers 2026-10-01 onwards; the first card purchase is later.
+    const transactions = [...fortnights, t("card", "2026-10-20", -5000)];
+    const stated = { ...card, historyFrom: "2026-10-01", historyThrough: TODAY };
+    expect(starts(transactions, [current, stated])).toEqual([
+      "2026-10-02",
+      "2026-10-16",
+      "2026-10-30",
+      "2026-11-13",
+    ]);
+    expect(starts(transactions, [current, through(TODAY)])).toEqual(["2026-10-30", "2026-11-13"]);
+  });
+
   test("history said to be complete after today is read as complete through today", () => {
     const transactions = [...fortnights, t("card", "2026-09-01", -100)];
     const early = keptByPeriod({

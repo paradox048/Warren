@@ -7,11 +7,22 @@ const FLOW_FILL = { in: "bg-income", out: "bg-ink", mine: "bg-accent" } as const
 /**
  * The 30-day chart (spec 14.9): a balance line that fills the plot, a single marker at
  * the lowest point, pay as dashed lines, and money in and out as bars underneath.
+ *
+ * The line draws every expected deposit, one that is due and has not arrived included
+ * (spec 13.8). `countsUnposted` says the line holds such a deposit, so the marker and the
+ * description say what the lowest point rests on.
  */
-export function BalanceChart({ input }: { input: ChartInput }) {
+export function BalanceChart({
+  input,
+  countsUnposted = false,
+}: {
+  input: ChartInput;
+  countsUnposted?: boolean;
+}) {
   const chart = buildChart(input);
   const { low } = chart;
-  const summary = `Projected balance for the next 30 days. Lowest point ${money(low.balance)}.`;
+  const resting = countsUnposted ? " if what is due arrives" : "";
+  const summary = `Projected balance for the next 30 days. Lowest point ${money(low.balance)}${resting}.`;
 
   return (
     <>
@@ -92,6 +103,7 @@ export function BalanceChart({ input }: { input: ChartInput }) {
             }}
           >
             {low.short ? `Short by ${money(-low.balance)}` : `Lowest: ${money(low.balance)}`}
+            {resting}
           </span>
         </div>
         <div aria-hidden="true" className="n relative h-[200px] text-xs text-muted">

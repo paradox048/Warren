@@ -8,6 +8,7 @@ import {
   freshness,
   lastGotData,
   notUpdating,
+  statusLine,
   waysForward,
   whatHappened,
 } from "./connection-health";
@@ -64,6 +65,23 @@ describe("whatHappened", () => {
 
   test("says nothing about a working connection", () => {
     expect(whatHappened({ status: "healthy", lastErrorReason: "An old failure." })).toBeNull();
+    expect(
+      whatHappened({ status: "healthy", lastErrorReason: null, provider: "plaid" }, ["plaid"]),
+    ).toBeNull();
+  });
+
+  test("a connection this server cannot fetch from says so, and promises no retry", () => {
+    for (const status of ["healthy", "degraded", "needs_reconnect"] as const) {
+      const said = whatHappened(
+        { status, lastErrorReason: "Not answering. Warren will try again.", provider: "plaid" },
+        ["snaptrade"],
+      );
+      expect(said).toMatch(/cannot fetch from it on this server/);
+      expect(said).not.toMatch(/try again/);
+    }
+    expect(
+      whatHappened({ status: "disconnected", lastErrorReason: null, provider: "plaid" }, []),
+    ).toMatch(/^You disconnected this/);
   });
 });
 
@@ -109,7 +127,46 @@ describe("waysForward", () => {
       importStatement: false,
       importOnly: false,
     });
-    expect(waysForward({ status: "healthy", provider: "plaid" }, []).refresh).toBe(false);
+  });
+
+  test("a healthy connection this server cannot fetch from is offered the import", () => {
+    expect(waysForward({ status: "healthy", provider: "plaid" }, ["snaptrade"])).toEqual({
+      signIn: false,
+      refresh: false,
+      importStatement: true,
+      importOnly: true,
+    });
+  });
+});
+
+describe("statusLine", () => {
+  const plaid = (status: "healthy" | "degraded" | "needs_reconnect" | "disconnected") => ({
+    status,
+    provider: "plaid" as const,
+    lastSyncedAt: "2026-12-08T15:00:00Z",
+  });
+
+  test("up to date is said only when data arrived lately", () => {
+    expect(statusLine(plaid("healthy"), ["plaid"], TODAY).label).toBe("Up to date");
+    const old = { ...plaid("healthy"), lastSyncedAt: "2026-11-18T15:00:00Z" };
+    expect(statusLine(old, ["plaid"], TODAY).label).toBe("Connected");
+    expect(statusLine({ ...old, lastSyncedAt: null }, ["plaid"], TODAY).label).toBe("Connected");
+    // Without today's date nothing can be said about how recent it is.
+    expect(statusLine(plaid("healthy"), ["plaid"], undefined).label).toBe("Connected");
+  });
+
+  test("a healthy connection whose provider is not set up here is not up to date", () => {
+    expect(statusLine(plaid("healthy"), ["snaptrade"], TODAY)).toEqual({
+      label: "Not updating",
+      tone: "attention",
+    });
+    expect(statusLine(plaid("degraded"), [], TODAY).label).toBe("Not updating");
+  });
+
+  test("a broken connection is named for what is wrong", () => {
+    expect(statusLine(plaid("needs_reconnect"), ["plaid"], TODAY).label).toMatch(/sign in again/);
+    expect(statusLine(plaid("degraded"), ["plaid"], TODAY).label).toBe("Having trouble");
+    expect(statusLine(plaid("disconnected"), [], TODAY).label).toBe("Disconnected");
   });
 });
 
@@ -141,6 +198,17 @@ describe("freshness", () => {
   test("an account whose connection is missing is not being updated", () => {
     expect(notUpdating({ connectionId: BANK }, [])).toBe(true);
   });
+
+  test("a healthy connection this server cannot fetch from does not keep an account current", () => {
+    const keysGone = [{ id: BANK, status: "healthy" as const, provider: "plaid" as const }];
+    const account = { connectionId: BANK, balanceAsOf: "2026-11-18" };
+    expect(freshness(account, keysGone, TODAY, ["plaid"])).toBe("current");
+    expect(freshness(account, keysGone, TODAY, ["snaptrade"])).toBe("stale");
+    expect(freshness(account, keysGone, TODAY, [])).toBe("stale");
+    expect(notUpdating(account, keysGone, [])).toBe(true);
+    // Until the list of providers is known, the status alone decides.
+    expect(notUpdating(account, keysGone)).toBe(false);
+  });
 });
 
 describe("balanceAge", () => {
@@ -162,6 +230,21 @@ describe("accountsLine", () => {
       href: null,
     });
     expect(accountsLine([byHand], [])).toEqual({ text: "Your account is up to date", href: null });
+  });
+
+  test("a healthy connection this server cannot fetch from is counted as not updating", () => {
+    const connections = [
+      { id: BANK, status: "healthy" as const, provider: "plaid" as const },
+      { id: BROKER, status: "healthy" as const, provider: "snaptrade" as const },
+    ];
+    expect(accountsLine([onBank, onBroker], connections, ["plaid", "snaptrade"])?.text).toBe(
+      "All 2 accounts up to date",
+    );
+    expect(accountsLine([byHand, onBank, onBroker], connections, ["snaptrade"])).toEqual({
+      text: "1 of 3 accounts is not updating",
+      href: `/accounts#connection-${BANK}`,
+    });
+    expect(accountsLine([onBank], connections, [])?.text).toBe("Your account is not updating");
   });
 
   test("counts the accounts that are not updating and links to their connection", () => {

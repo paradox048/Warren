@@ -154,51 +154,130 @@ function toNumber(value: unknown): number | null {
         : NaN;
   return Number.isFinite(n) ? n : null;
 }
+
+/** A decimal held exactly: `digits` divided by ten to the power `scale`. */
+interface Decimal {
+  readonly digits: bigint;
+  readonly scale: number;
+}
+
+/**
+ * Reads a decimal exactly, digit by digit, so that money is never worked out in binary
+ * floating point. Null for anything that is not a plain decimal.
+ */
+function toDecimal(value: unknown): Decimal | null {
+  const written =
+    typeof value === "number"
+      ? Number.isFinite(value)
+        ? String(value)
+        : ""
+      : typeof value === "string"
+        ? value.trim()
+        : "";
+  const match = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d{1,2}))?$/.exec(written);
+  if (!match) return null;
+  const whole = match[2] ?? "";
+  const fraction = match[3] ?? "";
+  if (whole === "" && fraction === "") return null;
+  let digits = BigInt(whole + fraction);
+  if (match[1] === "-") digits = -digits;
+  let scale = fraction.length - Number(match[4] ?? 0);
+  if (scale < 0) {
+    digits *= 10n ** BigInt(-scale);
+    scale = 0;
+  }
+  return { digits, scale };
+}
+
+/**
+ * An amount (or an amount times a second factor, such as units times price) as whole
+ * cents, rounded half away from zero. Null when it is too large to be a real figure.
+ */
+function toCents(amount: Decimal, times?: Decimal): number | null {
+  const product = amount.digits * (times?.digits ?? 1n) * 100n;
+  const divisor = 10n ** BigInt(amount.scale + (times?.scale ?? 0));
+  const magnitude = ((product < 0n ? -product : product) + divisor / 2n) / divisor;
+  const cents = Number(product < 0n ? -magnitude : magnitude);
+  // Adding zero turns a negative zero into a plain one.
+  return Number.isSafeInteger(cents) ? cents + 0 : null;
+}
+
 const text = (value: unknown) => (typeof value === "string" ? value : "");
 const record = (value: unknown) =>
   value !== null && typeof value === "object" ? (value as Record<string, unknown>) : {};
 
-/** The connection an account belongs to: SnapTrade sends either its id or the whole object. */
-const authorizationOf = (account: Record<string, unknown>) =>
-  text(account.brokerage_authorization) ||
-  text(record(account.brokerage_authorization).id) ||
-  text(account.connection_id);
+/** A currency, which SnapTrade sends either as its code or as an object holding the code. */
+const currencyOf = (value: unknown) => (text(value) || text(record(value).code)).toUpperCase();
+
+/** A list SnapTrade sent bare, or inside an object under one of the given names. */
+function listIn(value: unknown, ...keys: string[]): unknown[] | null {
+  if (Array.isArray(value)) return value as unknown[];
+  for (const key of keys) {
+    const inner = record(value)[key];
+    if (Array.isArray(inner)) return inner as unknown[];
+  }
+  return null;
+}
 
 /**
+ * The connection an account belongs to. The current shape names it `connection_id`; the
+ * older one sends `brokerage_authorization`, as either the id or the whole object.
+ */
+const authorizationOf = (account: Record<string, unknown>) =>
+  text(account.connection_id) ||
+  text(account.brokerage_authorization) ||
+  text(record(account.brokerage_authorization).id);
+
+/**
+ * One account, in either of SnapTrade's shapes: the current one (`display_name`,
+ * `net_value`, `raw_type`) or the older one (`name`, `balance.total`, `meta.type`).
+ *
  * Null when the account has no id, or when SnapTrade has no balance for it yet. A missing
  * balance is not zero: the account is left out of this sync so the figure Warren already
  * has stays as it is.
+ *
+ * The current shape does not carry the brokerage's name, so the caller passes it. It is
+ * used, with the masked account number, only for an account the brokerage gave no name.
  */
-export function mapSnapTradeAccount(raw: unknown, today: IsoDate): RawAccount | null {
+export function mapSnapTradeAccount(
+  raw: unknown,
+  today: IsoDate,
+  institution?: string | null,
+): RawAccount | null {
   const account = record(raw);
   const id = text(account.id);
   if (!id) return null;
   const total = record(record(account.balance).total);
   const netValue = record(account.net_value);
-  const amount = toNumber(total.amount) ?? toNumber(netValue.amount);
-  if (amount === null) return null;
-  const currency = text(total.currency) || text(netValue.currency) || "CAD";
+  const [amount, from] =
+    toDecimal(total.amount) !== null
+      ? [toDecimal(total.amount), total]
+      : [toDecimal(netValue.amount), netValue];
+  const balance = amount ? toCents(amount) : null;
+  if (balance === null) return null;
   const rawType = text(account.raw_type) || text(record(account.meta).type);
+  const given = (text(account.display_name) || text(account.name)).trim();
+  const brokerage = (institution ?? "").trim() || text(account.institution_name).trim();
+  const masked = text(account.masked_account_number).trim().slice(0, 24);
   const name =
-    text(account.name) ||
-    text(account.display_name) ||
-    text(account.institution_name) ||
-    "Brokerage account";
+    given || [brokerage || "Brokerage account", masked].filter((part) => part !== "").join(" ");
   return {
     providerAccountId: id,
     name,
     type: "investment",
-    registeredType: registeredTypeFrom(rawType, name),
-    currency: currency.toUpperCase(),
-    balance: Math.round(amount * 100),
+    // Only the brokerage's own labels are read: a name Warren made up says nothing.
+    registeredType: registeredTypeFrom(rawType, given),
+    currency: currencyOf(from.currency) || "CAD",
+    balance,
     balanceAsOf: today,
   };
 }
 
 /**
- * One position. Handles both the older nested symbol shape and the newer instrument shape.
+ * One position, in either of SnapTrade's shapes: the current one (`instrument.symbol`,
+ * with units and price as decimal strings) or the older nested `symbol.symbol.symbol`.
  * Null when there is no symbol, or no quantity or price: a holding with no quote is left
- * out, not valued at nothing.
+ * out, not valued at nothing. A short position has negative units and so a negative value.
  */
 export function mapSnapTradePosition(
   raw: unknown,
@@ -212,14 +291,19 @@ export function mapSnapTradePosition(
   const symbol =
     text(instrument.symbol) || text(inner.symbol) || text(inner.raw_symbol) || text(outer.symbol);
   if (!symbol) return null;
-  const quantity = toNumber(position.units) ?? toNumber(position.fractional_units);
-  const price = toNumber(position.price);
-  if (quantity === null || price === null) return null;
-  const currencyOf = (value: unknown) => text(value) || text(record(value).code);
+  const units = position.units ?? position.fractional_units;
+  const quantity = toNumber(units);
+  const exactUnits = toDecimal(units);
+  const price = toDecimal(position.price);
+  if (quantity === null || exactUnits === null || price === null) return null;
+  const value = toCents(exactUnits, price);
+  if (value === null) return null;
+  // The price is in the position's own currency, which can differ from the one the
+  // instrument is listed in.
   const currency =
+    currencyOf(position.currency) ||
     currencyOf(instrument.currency) ||
     currencyOf(inner.currency) ||
-    currencyOf(position.currency) ||
     "CAD";
   return {
     providerAccountId,
@@ -227,10 +311,58 @@ export function mapSnapTradePosition(
     name:
       text(instrument.description) || text(inner.description) || text(outer.description) || symbol,
     quantity,
-    value: Math.round(quantity * price * 100),
-    currency: currency.toUpperCase(),
+    value,
+    currency,
     asOf: today,
   };
+}
+
+/**
+ * The cash in one account, as one holding per currency: the currency code as the symbol,
+ * "Cash" as the name, and the amount as the quantity. Positions do not include cash.
+ *
+ * The exact shape of the balances reply has not been seen from a real brokerage, so this
+ * accepts a list (bare, or under `cash`, `cash_balances`, `balances` or `results`) whose
+ * items each name a currency and a cash figure, and returns nothing for anything else. A
+ * figure is only ever one SnapTrade called cash: totals and buying power are not read.
+ */
+export function mapSnapTradeCash(
+  raw: unknown,
+  providerAccountId: string,
+  today: IsoDate,
+): RawHolding[] {
+  // Inside a list that is itself called cash, an item's figure may be a plain `amount`.
+  const cashList = Array.isArray(raw) ? null : listIn(raw, "cash", "cash_balances");
+  const items = cashList ?? listIn(raw, "balances", "results");
+  if (!items) return [];
+  const rows = new Map<string, RawHolding>();
+  for (const entry of items) {
+    const item = record(entry);
+    const nested = record(item.cash);
+    const figure =
+      item.cash !== null && typeof item.cash === "object"
+        ? nested.amount
+        : (item.cash ?? (cashList ? item.amount : undefined));
+    const currency = currencyOf(item.currency) || currencyOf(nested.currency);
+    const exact = toDecimal(figure);
+    const quantity = toNumber(figure);
+    if (!/^[A-Z]{3}$/.test(currency) || exact === null || quantity === null) continue;
+    const value = toCents(exact);
+    if (value === null) continue;
+    // The same currency twice is not a shape Warren understands: adding the two, or
+    // picking one, would be a guess.
+    if (rows.has(currency)) return [];
+    rows.set(currency, {
+      providerAccountId,
+      symbol: currency,
+      name: "Cash",
+      quantity,
+      value,
+      currency,
+      asOf: today,
+    });
+  }
+  return [...rows.values()].filter((row) => row.quantity !== 0);
 }
 
 /** What Warren stores as the connection's token: the SnapTrade user it belongs to. */
@@ -276,6 +408,7 @@ class SnapTradeError extends ProviderError {
 const statusOf = (error: unknown) => (error instanceof SnapTradeError ? error.status : null);
 
 const GONE = "This brokerage connection no longer exists. Connect it again.";
+const RETIRED = "SnapTrade has retired the address Warren used. Warren needs an update.";
 const NOT_SET_UP =
   "Warren's link to the brokerage connection service is not set up correctly. " +
   "Nothing is wrong with your brokerage sign-in.";
@@ -336,6 +469,11 @@ export function createSnapTradeProvider(config: SnapTradeConfig): SnapTradeProvi
     // Any 2xx is success. A delete answers 204 with nothing in the body.
     if (response.ok) return (parsed ?? undefined) as T;
     const status = response.status;
+    // 410: SnapTrade has withdrawn this address for Warren's account. Nothing the user
+    // does, and no amount of asking again, changes that: the adapter has to be updated.
+    if (status === 410) {
+      throw new SnapTradeError("temporary", "ENDPOINT_RETIRED", RETIRED, status);
+    }
     const rawCode = record(parsed).code ?? record(parsed).default_code;
     const code =
       typeof rawCode === "number"
@@ -510,13 +648,36 @@ export function createSnapTradeProvider(config: SnapTradeConfig): SnapTradeProvi
     conn: ConnectionRef,
     user: SnapTradeUser,
   ): Promise<Record<string, unknown>[]> {
-    const all = await call<unknown>("GET", "/accounts", user);
-    const list = Array.isArray(all)
-      ? all
-      : Array.isArray(record(all).results)
-        ? (record(all).results as unknown[])
-        : [];
-    return list.map(record).filter((account) => authorizationOf(account) === conn.providerItemId);
+    // Every account of this SnapTrade user, across connections. The reply is an object
+    // with a `results` list; a bare list is accepted too.
+    const all = await call<unknown>("GET", "/accounts/all", user);
+    return (listIn(all, "results") ?? [])
+      .map(record)
+      .filter((account) => authorizationOf(account) === conn.providerItemId);
+  }
+
+  /**
+   * The cash in one account. Cash is an addition to the positions, so when SnapTrade has
+   * no such address for this account, or refuses the request itself, the sync goes on
+   * without it. Sign-in trouble, throttling and outages are still reported.
+   */
+  async function cashOf(id: string, user: SnapTradeUser, today: IsoDate): Promise<RawHolding[]> {
+    let result: unknown;
+    try {
+      result = await call<unknown>("GET", `/accounts/${encodeURIComponent(id)}/balances/v2`, user);
+    } catch (error) {
+      const status = statusOf(error);
+      const refused =
+        error instanceof ProviderError &&
+        error.kind !== "auth" &&
+        status !== null &&
+        status >= 400 &&
+        status < 500 &&
+        status !== 429;
+      if (refused) return [];
+      throw error;
+    }
+    return mapSnapTradeCash(result, id, today);
   }
 
   return {
@@ -587,10 +748,11 @@ export function createSnapTradeProvider(config: SnapTradeConfig): SnapTradeProvi
 
     async fetchAccounts(conn: ConnectionRef): Promise<RawAccount[]> {
       const user = readToken(conn);
-      await requireHealthy(conn, user);
+      const brokerage = record((await requireHealthy(conn, user)).brokerage);
+      const institution = text(brokerage.display_name) || text(brokerage.name);
       const today = config.today();
       return (await accountsOf(conn, user))
-        .map((account) => mapSnapTradeAccount(account, today))
+        .map((account) => mapSnapTradeAccount(account, today, institution))
         .filter((account): account is RawAccount => account !== null);
     },
 
@@ -608,36 +770,31 @@ export function createSnapTradeProvider(config: SnapTradeConfig): SnapTradeProvi
         if (!id) continue;
         const result = await call<unknown>(
           "GET",
-          `/accounts/${encodeURIComponent(id)}/positions`,
+          `/accounts/${encodeURIComponent(id)}/positions/all`,
           user,
           { aboutConnection: true },
         );
-        const positions = Array.isArray(result)
-          ? result
-          : Array.isArray(record(result).results)
-            ? (record(result).results as unknown[])
-            : Array.isArray(record(result).positions)
-              ? (record(result).positions as unknown[])
-              : [];
-        for (const position of positions) {
+        for (const position of listIn(result, "results", "positions") ?? []) {
           const holding = mapSnapTradePosition(position, id, today);
           if (holding && holding.quantity !== 0) holdings.push(holding);
         }
+        holdings.push(...(await cashOf(id, user, today)));
       }
       return holdings;
     },
 
     /**
-     * Deletes the brokerage authorization at SnapTrade, which ends its access to the
-     * brokerage. Resolves once it is gone, including when it already was; throws when
-     * SnapTrade could not be told, so the caller knows access has not ended.
+     * Deletes the connection at SnapTrade, which ends its access to the brokerage.
+     * SnapTrade queues the deletion and answers at once. Resolves once it has accepted
+     * that, including when the connection was already gone; throws when SnapTrade could
+     * not be told, so the caller knows access has not ended.
      */
     async remove(conn: ConnectionRef): Promise<void> {
       if (!conn.providerItemId || !conn.accessToken) return;
       try {
         await call(
           "DELETE",
-          `/authorizations/${encodeURIComponent(conn.providerItemId)}`,
+          `/connection/${encodeURIComponent(conn.providerItemId)}`,
           readToken(conn),
         );
       } catch (error) {

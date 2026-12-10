@@ -159,7 +159,7 @@ export function sumTerms({ projection, accounts }: CashFlowResponse): Term[] {
     sign: "=",
     amount: money(projection.spare),
     value: projection.spare,
-    note: spareUntil(projection.horizon, projection.horizonReason),
+    note: spareUntil(projection.horizon, projection.horizonReason, projection.today),
     tone: projection.spare < 0 ? "shortfall" : "accent",
   });
   return terms;

@@ -1,5 +1,13 @@
 import { describe, expect, test } from "vitest";
-import { headlineFor, projectCashFlow, shortfallAlert, upcomingOccurrences } from "./cashflow";
+import {
+  hasArrived,
+  headlineFor,
+  outlookFor,
+  projectCashFlow,
+  shortfallAlert,
+  upcomingOccurrences,
+  type PostedTransaction,
+} from "./cashflow";
 import type { FxRate } from "./fx";
 import type { Account, RecurringSeries } from "./model";
 
@@ -226,6 +234,76 @@ describe("the horizon", () => {
     );
   });
 
+  test("a larger single deposit paid less often does not displace the regular pay", () => {
+    // $3,000 once a month is less over a month than $2,400 every two weeks.
+    const monthly = pay({ merchant: "BIG CO", amount: 300000, interval: "monthly" });
+    const regular = pay();
+    expect(project([monthly, regular])).toMatchObject({
+      horizon: "2026-12-11",
+      incomeSeriesId: regular.id,
+    });
+  });
+
+  test.each([
+    ["quarterly", "2026-09-15", "2026-12-15"],
+    ["yearly", "2025-12-15", "2026-12-15"],
+  ] as const)(
+    "a larger %s deposit never sets the horizon when there is regular pay",
+    (interval, lastDate, nextDate) => {
+      // Worth more than the pay even spread over a month, were a yearly figure that large.
+      const rare = pay({ merchant: "ACME BONUS", amount: 9000000, interval, lastDate, nextDate });
+      const regular = pay();
+      const result = project([rare, regular]);
+      expect(result).toMatchObject({
+        horizon: "2026-12-11",
+        horizonReason: "payday",
+        incomeSeriesId: regular.id,
+      });
+      // It is not before the horizon, so it is no term of the sum either.
+      expect(result.expectedIncome).toEqual([]);
+    },
+  );
+
+  test("a missed yearly deposit does not push the horizon a year out", () => {
+    // Review scenario: the bonus was due 2026-12-15 and never came. Today is 2026-12-26.
+    const bonus = pay({
+      merchant: "ACME BONUS",
+      amount: 600000,
+      interval: "yearly",
+      lastDate: "2025-12-15",
+      nextDate: "2026-12-15",
+    });
+    const regular = pay({ lastDate: "2026-12-11", nextDate: "2026-12-25" });
+    const result = project([bonus, regular], [chequing, card], "2026-12-26");
+    expect(result).toMatchObject({
+      horizon: "2026-12-27",
+      horizonReason: "payday_due",
+      incomeSeriesId: regular.id,
+      expectedIncomeTotal: 0,
+    });
+  });
+
+  test("with only a quarterly or yearly deposit the horizon is the end of the month", () => {
+    const rare = pay({
+      merchant: "ACME DIVIDEND",
+      amount: 300000,
+      interval: "quarterly",
+      lastDate: "2026-09-20",
+      nextDate: "2026-12-20",
+    });
+    const result = project([rare]);
+    expect(result).toMatchObject({
+      horizon: "2027-01-01",
+      horizonReason: "month_end",
+      incomeSeriesId: null,
+    });
+    // It is still expected before the horizon, so it is a term of the sum.
+    expect(result.expectedIncome.map((i) => [i.date, i.amount])).toEqual([["2026-12-20", 300000]]);
+    expect(result.spare).toBe(220000 + 300000);
+    const yearly = pay({ interval: "yearly", lastDate: "2026-02-10", nextDate: "2027-02-10" });
+    expect(project([yearly])).toMatchObject({ horizonReason: "month_end", incomeSeriesId: null });
+  });
+
   test("income seen only twice does not set the horizon until confirmed", () => {
     const unsure = pay({ confidence: "low" });
     expect(project([unsure]).horizonReason).toBe("month_end");
@@ -402,7 +480,8 @@ describe("shortfall", () => {
         lastDate: "2026-12-02",
         nextDate: "2026-12-09",
       });
-      const result = project([pay(), sideJob, rentToday], [held]);
+      // The fortnightly pay brings in more over a month, so it still sets the horizon.
+      const result = project([pay({ amount: 300000 }), sideJob, rentToday], [held]);
       expect(result).toMatchObject({ horizonReason: "payday", shortfall: true });
       expect(result.lowestBeforeHorizon).toBe(-130000);
     });
@@ -416,7 +495,7 @@ describe("shortfall", () => {
         nextDate: "2026-12-10",
       });
       const rentTomorrow = { ...rentToday, lastDate: "2026-11-10", nextDate: "2026-12-10" };
-      const result = project([pay(), sideJob, rentTomorrow], [held]);
+      const result = project([pay({ amount: 300000 }), sideJob, rentTomorrow], [held]);
       expect(result).toMatchObject({ shortfall: false, lowestBeforeHorizon: 10000 });
     });
   });
@@ -433,9 +512,9 @@ describe("a second income before payday (spec 14.3)", () => {
       nextDate: "2026-12-10",
       ...overrides,
     });
-  /** Monthly pay, next due 2026-12-20, so the horizon is eleven days away. */
+  /** Monthly pay of $7,000, next due 2026-12-20, so the horizon is eleven days away. */
   const monthlyPay = () =>
-    pay({ interval: "monthly", lastDate: "2026-11-20", nextDate: "2026-12-20" });
+    pay({ interval: "monthly", amount: 700000, lastDate: "2026-11-20", nextDate: "2026-12-20" });
   const rentTomorrow = () =>
     series({
       accountId: "chq",
@@ -468,9 +547,10 @@ describe("a second income before payday (spec 14.3)", () => {
     expect(late.expectedIncome).toEqual([]);
   });
 
-  test("the larger deposit is the main pay, whichever comes first", () => {
-    // The $2,400 pay is due after the $3,000 one, so here it is the second income.
-    const larger = pay({ merchant: "BIG CO", amount: 300000, interval: "monthly" });
+  test("the pay that brings in more over a month is the main pay, whichever comes first", () => {
+    // $6,000 a month is more than $2,400 a fortnight ($5,200 a month), so the fortnightly
+    // pay, although it is due first, is the second income.
+    const larger = pay({ merchant: "BIG CO", amount: 600000, interval: "monthly" });
     const result = project([larger, pay({ lastDate: "2026-11-26", nextDate: "2026-12-10" })]);
     expect(result).toMatchObject({ horizon: "2026-12-27", incomeSeriesId: larger.id });
     expect(result.expectedIncome.map((i) => [i.label, i.date])).toEqual([
@@ -581,6 +661,266 @@ describe("a second income before payday (spec 14.3)", () => {
                 expect(item.date > TODAY && item.date < result.horizon).toBe(true);
               }
             }
+          }
+        }
+      }
+    }
+  });
+});
+
+describe("a deposit that arrives ahead of its date (spec 14.12)", () => {
+  const benefit = () =>
+    pay({
+      merchant: "CANADA BENEFIT",
+      amount: 65000,
+      interval: "monthly",
+      lastDate: "2026-11-20",
+      nextDate: "2026-12-20",
+    });
+  /** Monthly pay of $7,000 on the last day of the month: the horizon is 2026-12-31. */
+  const monthEndPay = () =>
+    pay({ interval: "monthly", amount: 700000, lastDate: "2026-11-30", nextDate: "2026-12-31" });
+  const inflow = (overrides: Partial<PostedTransaction> = {}): PostedTransaction => ({
+    accountId: "chq",
+    date: "2026-12-11",
+    amount: 65000,
+    currency: "CAD",
+    merchant: "CANADA BENEFIT",
+    seriesId: null,
+    transferPairId: null,
+    ...overrides,
+  });
+  const TODAY_12 = "2026-12-12";
+  const run = (list: RecurringSeries[], transactions: PostedTransaction[], today = TODAY_12) =>
+    projectCashFlow({
+      accounts: [{ ...chequing, balance: 90000 }],
+      series: list,
+      rates: [],
+      today,
+      transactions,
+    });
+  const bills = () =>
+    series({ accountId: "chq", kind: "bill", amount: 140000, lastDate: "2026-11-22" });
+
+  test("is not added again as expected: the money is already in the balance", () => {
+    // Review scenario: $900.00 held, $1,400.00 spoken for, the $650.00 paid nine days early.
+    const list = [monthEndPay(), benefit(), bills()];
+    const result = run(list, [inflow()]);
+    expect(result.expectedIncome).toEqual([]);
+    expect(result).toMatchObject({ spare: -50000, shortfall: true });
+    expect(headlineFor(result)).toMatchObject({ state: "short", shortBy: 50000 });
+    // The line does not draw it a second time either.
+    expect(result.lookAhead.some((i) => i.label === "Canada Benefit")).toBe(false);
+  });
+
+  test("without the early deposit on file it is still expected", () => {
+    const result = run([monthEndPay(), benefit(), bills()], []);
+    expect(result.expectedIncome.map((i) => [i.date, i.amount])).toEqual([["2026-12-20", 65000]]);
+    expect(result).toMatchObject({ spare: 15000, shortfall: false });
+  });
+
+  test("a fortnightly deposit three days early is not expected again", () => {
+    const gig = pay({
+      merchant: "SIDE GIG",
+      amount: 50000,
+      lastDate: "2026-11-26",
+      nextDate: "2026-12-10",
+    });
+    const early = inflow({ merchant: "SIDE GIG", amount: 50000, date: "2026-12-07" });
+    const result = run([monthEndPay(), gig], [early], "2026-12-08");
+    expect(result.expectedIncome.map((i) => i.date)).toEqual(["2026-12-24"]);
+  });
+
+  test.each([
+    ["on another account", { accountId: "card" }],
+    ["from another merchant", { merchant: "E-TRANSFER J SMITH" }],
+    ["of a different size", { amount: 40000 }],
+    ["in another currency", { currency: "USD" }],
+    ["that is money going out", { amount: -65000 }],
+    ["that is half of a transfer", { transferPairId: "pair1" }],
+    ["that belongs to another series", { seriesId: "other" }],
+    ["dated on or before the last one known", { date: "2026-11-20" }],
+    ["just after the last one, nearer to it than to the next", { date: "2026-11-28" }],
+    ["dated after today", { date: "2026-12-13" }],
+  ])("an inflow %s does not stand in for it", (_name, overrides) => {
+    const result = run([monthEndPay(), benefit()], [inflow(overrides)]);
+    expect(result.expectedIncome.map((i) => i.date)).toEqual(["2026-12-20"]);
+  });
+
+  test("an amount a little different still counts as the deposit", () => {
+    const result = run([monthEndPay(), benefit()], [inflow({ amount: 67500 })]);
+    expect(result.expectedIncome).toEqual([]);
+  });
+
+  test("a deposit that came late, past its tolerance, is not taken for the next one", () => {
+    // Expected 2026-11-20 after 10-20, posted 11-28: that is November's, not December's.
+    const late = benefit();
+    const stale = { ...late, lastDate: "2026-10-20", nextDate: "2026-11-20" };
+    const result = run([monthEndPay(), stale], [inflow({ date: "2026-11-28" })]);
+    expect(result.expectedIncome.map((i) => i.date)).toEqual(["2026-12-20"]);
+  });
+
+  test("main pay that posts early moves the horizon to the payday after it", () => {
+    // Fortnightly pay expected Friday 12-11 posted Monday 12-07, outside its tolerance.
+    const main = pay();
+    const early = inflow({ merchant: "ACME WIDGETS LTD", amount: 240000, date: "2026-12-07" });
+    const withIt = projectCashFlow({
+      accounts: [chequing, card],
+      series: [main],
+      rates: [],
+      today: TODAY,
+      transactions: [early],
+    });
+    expect(withIt).toMatchObject({ horizon: "2026-12-25", horizonReason: "payday" });
+    expect(withIt.lookAhead.filter((i) => i.kind === "income").map((i) => i.date)).toEqual([
+      "2026-12-25",
+    ]);
+  });
+
+  test("charges are never dropped this way", () => {
+    const bill = bills();
+    const paid = inflow({ merchant: bill.merchant, amount: 140000, date: "2026-12-10" });
+    expect(run([monthEndPay(), bill], [paid]).committed.map((c) => c.date)).toEqual(["2026-12-22"]);
+  });
+
+  test("hasArrived looks only at the half interval nearest the expected date", () => {
+    const s = benefit();
+    expect(hasArrived(s, "2026-12-20", TODAY_12, [inflow({ date: "2026-12-06" })])).toBe(true);
+    expect(hasArrived(s, "2026-12-20", TODAY_12, [inflow({ date: "2026-12-04" })])).toBe(false);
+    expect(hasArrived(s, "2027-01-20", TODAY_12, [inflow()])).toBe(false);
+  });
+});
+
+describe("the outlook: what the 30-day card says (spec 14.6, 14.9)", () => {
+  // Thursday 2026-12-10. Main pay Friday 12-18. Side Gig was expected 12-09: a day late.
+  const DAY = "2026-12-10";
+  const mainPay = () => pay({ lastDate: "2026-12-04", nextDate: "2026-12-18" });
+  const lateGig = () =>
+    pay({ merchant: "SIDE GIG", amount: 50000, lastDate: "2026-11-25", nextDate: "2026-12-09" });
+  const rent = () =>
+    series({
+      accountId: "chq",
+      merchant: "E-TRANSFER M PATEL",
+      kind: "bill",
+      amount: 30000,
+      lastDate: "2026-11-12",
+      nextDate: "2026-12-12",
+    });
+  const at = (
+    balance: number,
+    list: RecurringSeries[],
+    hypothetical?: { date: string; amount: number },
+  ) =>
+    projectCashFlow({
+      accounts: [{ ...chequing, balance }],
+      series: list,
+      rates: [],
+      today: DAY,
+      ...(hypothetical ? { hypothetical } : {}),
+    });
+
+  test("short by the headline's own amount, although the line stays above zero", () => {
+    // Review scenario 8: $100.00 held, rent of $300.00 on the 12th.
+    const result = at(10000, [mainPay(), lateGig(), rent()]);
+    expect(headlineFor(result)).toMatchObject({ state: "short", shortBy: 20000 });
+    // The line counts the late deposit: 100 -> 600 -> 300.
+    expect(result).toMatchObject({ lowestBalance: 10000, lowestBalanceDate: DAY });
+    expect(outlookFor(result)).toEqual({
+      state: "short",
+      amount: 20000,
+      date: "2026-12-12",
+      unpostedTotal: 50000,
+      unpostedCount: 1,
+      unpostedLabel: "Side Gig",
+    });
+  });
+
+  test("a what-if that causes a shortfall says so, with the headline's amount", () => {
+    // Review scenario 9: $350.00 held, covered until $200.00 is tried on the 11th.
+    const before = at(35000, [mainPay(), lateGig(), rent()]);
+    expect(headlineFor(before).state).toBe("covered_until_payday");
+    expect(outlookFor(before)).toMatchObject({ state: "above_zero", amount: 5000 });
+    const tried = at(35000, [mainPay(), lateGig(), rent()], { date: "2026-12-11", amount: 20000 });
+    expect(headlineFor(tried)).toMatchObject({ state: "short", shortBy: 15000 });
+    expect(tried.lowestBalance).toBe(35000);
+    expect(outlookFor(tried)).toMatchObject({
+      state: "short",
+      amount: 15000,
+      date: "2026-12-12",
+      unpostedTotal: 50000,
+    });
+  });
+
+  test("with nothing due and unposted it is the line's own lowest point", () => {
+    const result = at(35000, [mainPay(), rent()]);
+    expect(outlookFor(result)).toEqual({
+      state: "above_zero",
+      amount: result.lowestBalance,
+      date: result.lowestBalanceDate,
+      unpostedTotal: 0,
+      unpostedCount: 0,
+      unpostedLabel: null,
+    });
+    expect(result.lowestBalance).toBe(5000);
+  });
+
+  test("covered until payday and below zero after it is said as later", () => {
+    // A $3,000.00 charge on the 20th, after the pay of the 18th.
+    const big = series({ accountId: "chq", kind: "bill", amount: 300000, lastDate: "2026-11-20" });
+    const result = at(35000, [mainPay(), big]);
+    expect(headlineFor(result).state).toBe("covered_until_payday");
+    expect(outlookFor(result)).toMatchObject({
+      state: "short_later",
+      amount: 25000,
+      date: "2026-12-20",
+    });
+  });
+
+  test("a what-if after payday cannot make the headline short, only the later days", () => {
+    const tried = at(35000, [mainPay()], { date: "2026-12-19", amount: 300000 });
+    expect(headlineFor(tried).state).toBe("covered_until_payday");
+    expect(outlookFor(tried)).toMatchObject({ state: "short_later", amount: 25000 });
+  });
+
+  test("main pay that is due and has not arrived is named as not counted", () => {
+    const due = pay({ lastDate: "2026-11-26", nextDate: "2026-12-10" });
+    const result = at(35000, [due, lateGig()]);
+    expect(outlookFor(result)).toMatchObject({
+      state: "above_zero",
+      amount: 35000,
+      unpostedTotal: 290000,
+      unpostedCount: 2,
+      unpostedLabel: null,
+    });
+  });
+
+  test("it never disagrees with the headline, whatever the dates and amounts", () => {
+    for (const balance of [-5000, 0, 10000, 35000, 300000]) {
+      for (const gigLast of ["2026-11-24", "2026-11-25", "2026-11-26", "2026-11-28"]) {
+        for (const payLast of ["2026-11-25", "2026-11-26", "2026-12-04"]) {
+          for (const tryOn of [null, "2026-12-10", "2026-12-11", "2026-12-20"]) {
+            const result = at(
+              balance,
+              [pay({ lastDate: payLast }), lateGig(), rent()].map((s) =>
+                s.merchant === "SIDE GIG" ? { ...s, lastDate: gigLast } : s,
+              ),
+              tryOn ? { date: tryOn, amount: 20000 } : undefined,
+            );
+            const headline = headlineFor(result);
+            const outlook = outlookFor(result);
+            expect(outlook.state === "short").toBe(result.shortfall);
+            if (result.shortfall) expect(outlook.amount).toBe(headline.shortBy);
+            expect(outlook.amount).toBeGreaterThanOrEqual(0);
+            // Never better than the line, which counts more money, not less.
+            if (outlook.state === "above_zero") {
+              expect(outlook.amount).toBeLessThanOrEqual(result.lowestBalance);
+              expect(outlook.amount).toBeLessThanOrEqual(result.lowestBeforeHorizon);
+            }
+            expect(outlook.unpostedTotal).toBe(
+              result.lookAhead
+                .filter((i) => i.kind === "income" && i.date === DAY)
+                .reduce((sum, i) => sum + i.amount, 0),
+            );
           }
         }
       }
