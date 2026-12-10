@@ -193,3 +193,15 @@ export function buildChart(input: ChartInput): ChartModel {
     hasPurchase: items.some((i) => i.kind === "hypothetical"),
   };
 }
+
+/**
+ * Which points of a series get a date under the axis: the first and the last always, and
+ * three evenly spaced between them once there are enough points for five different ones.
+ * Never the same point twice.
+ */
+export function axisTicks(points: number): number[] {
+  if (points < 2) return [];
+  const last = points - 1;
+  if (points < 5) return [0, last];
+  return [...new Set([0, 0.25, 0.5, 0.75, 1].map((f) => Math.round(f * last)))];
+}

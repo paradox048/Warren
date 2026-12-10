@@ -3,7 +3,7 @@
  * usual pace (spec 14.4 and 14.7). Pure functions over data Warren already holds.
  */
 import { addDays, daysBetween, type IsoDate } from "./dates";
-import { convertOn, type FxRate } from "./fx";
+import { convertHistorical, type FxRate } from "./fx";
 import type { Account, Transaction } from "./model";
 import { money } from "./money";
 
@@ -33,14 +33,69 @@ export interface KeptPeriod {
   readonly kept: number;
 }
 
-interface Prepared {
+interface Flow {
+  readonly date: IsoDate;
+  /** In the transaction's own currency. Converted only when a reported period needs it. */
+  readonly amount: number;
   readonly currency: string;
+  readonly dayToDay: boolean;
+}
+
+interface Prepared {
   /** Dates of each pay deposit, oldest first, without repeats. */
   readonly payDates: IsoDate[];
   /** Transactions on spending accounts, less transfers between two spending accounts. */
-  readonly flows: { date: IsoDate; amount: number; dayToDay: boolean }[];
-  /** The first day from which every spending account with any history has transactions. */
-  readonly coveredFrom: IsoDate | null;
+  readonly flows: Flow[];
+  /**
+   * The days, first and last included, for which every spending account has history.
+   * Null when a spending account has no transactions at all, or when there is no
+   * spending account.
+   */
+  readonly covered: { readonly from: IsoDate; readonly through: IsoDate } | null;
+  /**
+   * A flow's amount in the display currency. A flow older than the first stored rate is
+   * converted at that first rate, so that old history cannot stop a period being
+   * reported. Throws MissingRateError only for a currency with no stored rate at all.
+   */
+  readonly inDisplay: (flow: Flow) => number;
+}
+
+/**
+ * The days every spending account's history covers (spec 14.4). An account's history
+ * runs from its first transaction to its last transaction or to the date of its
+ * balance, whichever is later: a balance dated after the last transaction says the
+ * account was looked at then and had nothing new. An account with no transactions
+ * covers nothing.
+ */
+function coverage(
+  accounts: readonly Account[],
+  own: readonly Transaction[],
+  today: IsoDate,
+): Prepared["covered"] {
+  const spans = new Map<string, { first: IsoDate; last: IsoDate }>();
+  for (const t of own) {
+    if (t.date > today) continue;
+    const span = spans.get(t.accountId);
+    if (span === undefined) spans.set(t.accountId, { first: t.date, last: t.date });
+    else {
+      if (t.date < span.first) span.first = t.date;
+      if (t.date > span.last) span.last = t.date;
+    }
+  }
+  let from: IsoDate | null = null;
+  let through: IsoDate | null = null;
+  for (const account of accounts) {
+    if (!account.isSpending) continue;
+    const span = spans.get(account.id);
+    if (span === undefined) return null;
+    const last =
+      account.balanceAsOf !== null && account.balanceAsOf > span.last
+        ? account.balanceAsOf
+        : span.last;
+    if (from === null || span.first > from) from = span.first;
+    if (through === null || last < through) through = last;
+  }
+  return from === null || through === null ? null : { from, through };
 }
 
 function prepare(input: PeriodInput): Prepared {
@@ -57,15 +112,7 @@ function prepare(input: PeriodInput): Prepared {
   const internal = (t: Transaction) =>
     t.transferPairId !== null && halves.get(t.transferPairId) === 2;
 
-  const firstSeen = new Map<string, IsoDate>();
-  for (const t of own) {
-    const known = firstSeen.get(t.accountId);
-    if (known === undefined || t.date < known) firstSeen.set(t.accountId, t.date);
-  }
-  const starts = [...firstSeen.values()].sort();
-
   return {
-    currency,
     payDates:
       input.incomeSeriesId === null
         ? []
@@ -80,21 +127,29 @@ function prepare(input: PeriodInput): Prepared {
       .filter((t) => !internal(t) && t.date <= input.today)
       .map((t) => ({
         date: t.date,
-        amount: convertOn(money(t.amount, t.currency), currency, t.date, input.rates).amount,
+        amount: t.amount,
+        currency: t.currency,
         dayToDay: t.amount < 0 && t.transferPairId === null && t.seriesId === null,
       })),
-    coveredFrom: starts.at(-1) ?? null,
+    covered: coverage(input.accounts, own, input.today),
+    inDisplay: (flow) =>
+      convertHistorical(money(flow.amount, flow.currency), currency, flow.date, input.rates).amount,
   };
 }
 
-/** Completed pay periods, oldest first, that the transaction history fully covers. */
+/**
+ * Completed pay periods, oldest first, that every spending account's history covers
+ * from the first day to the last.
+ */
 function completedPeriods(prepared: Prepared): { start: IsoDate; end: IsoDate }[] {
-  const { payDates, coveredFrom } = prepared;
+  const { payDates, covered } = prepared;
   const periods: { start: IsoDate; end: IsoDate }[] = [];
+  if (covered === null) return periods;
   for (let i = 0; i + 1 < payDates.length; i++) {
     const start = payDates[i] as IsoDate;
-    if (coveredFrom === null || start < coveredFrom) continue;
-    periods.push({ start, end: payDates[i + 1] as IsoDate });
+    const end = payDates[i + 1] as IsoDate;
+    if (start < covered.from || addDays(end, -1) > covered.through) continue;
+    periods.push({ start, end });
   }
   return periods.slice(-PERIODS_SHOWN);
 }
@@ -111,8 +166,9 @@ export function keptByPeriod(input: PeriodInput): KeptPeriod[] {
     let moneyOut = 0;
     for (const flow of prepared.flows) {
       if (flow.date < start || flow.date >= end) continue;
-      if (flow.amount > 0) moneyIn += flow.amount;
-      else moneyOut -= flow.amount;
+      const amount = prepared.inDisplay(flow);
+      if (amount > 0) moneyIn += amount;
+      else moneyOut -= amount;
     }
     return { start, end, moneyIn, moneyOut, kept: moneyIn - moneyOut };
   });
@@ -144,7 +200,9 @@ export function usualPace(input: PeriodInput): UsualPace | null {
   const spentBetween = (from: IsoDate, through: IsoDate) =>
     prepared.flows.reduce(
       (total, flow) =>
-        flow.dayToDay && flow.date >= from && flow.date <= through ? total - flow.amount : total,
+        flow.dayToDay && flow.date >= from && flow.date <= through
+          ? total - prepared.inDisplay(flow)
+          : total,
       0,
     );
 

@@ -4,9 +4,18 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { SeriesView, updateSeriesRequestSchema } from "@warren/core";
 import type { z } from "zod";
 import Link from "next/link";
+import { useParams } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { api, errorMessage, keys } from "@/lib/api";
-import { INTERVAL_LABEL, longDate, money, onDay, plural } from "@/lib/format";
+import {
+  INTERVAL_LABEL,
+  list,
+  longDate,
+  moneyIn,
+  onDay,
+  plural,
+  sumByCurrency,
+} from "@/lib/format";
 import { priceSteps } from "@/lib/history";
 import { Button, Card, Failed, H2, Loading, PageTitle } from "./ui";
 
@@ -25,7 +34,8 @@ const STATUS_NOTE: Readonly<Record<string, string>> = {
 };
 
 /** One regular charge: what it costs, every time it was charged, and the user's say on it. */
-export function SeriesDetail({ id }: { id: string }) {
+export function SeriesDetail() {
+  const { id } = useParams<{ id: string }>();
   const queryClient = useQueryClient();
   const recurring = useQuery({ queryKey: keys.recurring, queryFn: api.recurring.list });
   const cashFlow = useQuery({ queryKey: keys.cashFlow, queryFn: api.cashFlow.get });
@@ -67,7 +77,10 @@ export function SeriesDetail({ id }: { id: string }) {
   const charges = history.data?.items ?? [];
   const steps = series.amountKind === "fixed" ? priceSteps(charges) : [];
   const income = series.kind === "income";
-  const total = charges.reduce((sum, c) => sum + Math.abs(c.amount), 0);
+  // One total for each currency; they are never added together here.
+  const totals = sumByCurrency(
+    charges.map((c) => ({ currency: c.currency, amount: Math.abs(c.amount) })),
+  );
 
   return (
     <>
@@ -78,10 +91,8 @@ export function SeriesDetail({ id }: { id: string }) {
         <PageTitle>{series.label}</PageTitle>
         <p className="n m-0 text-muted">
           {KIND_LABEL[series.kind]}. {series.amountKind === "variable" ? "About " : ""}
-          {money(series.amount)}
-          {series.currency !== "CAD" ? ` ${series.currency}` : ""},{" "}
-          {INTERVAL_LABEL[series.interval].toLowerCase()}
-          {income ? "" : `, which is ${money(series.yearlyAmount)} a year`}.
+          {moneyIn(series.amount, series.currency)}, {INTERVAL_LABEL[series.interval].toLowerCase()}
+          {income ? "" : `, which is ${moneyIn(series.yearlyAmount, series.currency)} a year`}.
           {series.status === "active" && today ? ` Next ${onDay(series.nextDate, today)}.` : ""}
         </p>
         {STATUS_NOTE[series.status] ? (
@@ -169,7 +180,7 @@ export function SeriesDetail({ id }: { id: string }) {
                   on {longDate(step.date)}
                 </span>
                 <span className="font-semibold">
-                  {money(step.from)} to {money(step.to)}
+                  {moneyIn(step.from, series.currency)} to {moneyIn(step.to, series.currency)}
                 </span>
               </li>
             ))}
@@ -182,7 +193,8 @@ export function SeriesDetail({ id }: { id: string }) {
           <H2>{income ? "Every time it arrived" : "Every time it was charged"}</H2>
           {charges.length > 0 ? (
             <p className="n m-0 text-muted">
-              {plural(charges.length, "time")}, {money(total)} in all
+              {plural(charges.length, "time")},{" "}
+              {list(totals.map((t) => moneyIn(t.amount, t.currency)))} in all
             </p>
           ) : null}
         </div>
@@ -208,7 +220,7 @@ export function SeriesDetail({ id }: { id: string }) {
                   <span className="truncate text-[13px] text-muted">{charge.description}</span>
                 </span>
                 <span className={`font-semibold ${charge.amount > 0 ? "text-income" : ""}`}>
-                  {money(charge.amount, { plus: true })}
+                  {moneyIn(charge.amount, charge.currency, { plus: true })}
                 </span>
               </li>
             ))}

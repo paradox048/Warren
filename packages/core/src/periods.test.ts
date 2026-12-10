@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import type { FxRate } from "./fx";
+import { MissingRateError, type FxRate } from "./fx";
 import type { Account, Transaction } from "./model";
 import { keptByPeriod, usualPace } from "./periods";
 
@@ -51,9 +51,15 @@ function t(
 }
 const pay = (date: string) => t("chq", date, 240000, { seriesId: "pay" });
 const TODAY = "2026-12-09";
-const input = (transactions: Transaction[], rates: FxRate[] = []) => ({
+/** Every account was last looked at today, unless a test says otherwise. */
+const upToDate = (list: Account[]) => list.map((a) => ({ ...a, balanceAsOf: TODAY }));
+const input = (
+  transactions: Transaction[],
+  rates: FxRate[] = [],
+  list: Account[] = upToDate(accounts),
+) => ({
   transactions,
-  accounts,
+  accounts: list,
   rates,
   incomeSeriesId: "pay",
   today: TODAY,
@@ -201,6 +207,118 @@ describe("keptByPeriod", () => {
       ),
     );
     expect(result[0]?.moneyOut).toBe(14000);
+  });
+});
+
+describe("keptByPeriod and how far each account's history reaches", () => {
+  const fortnights = [
+    t("chq", "2026-09-01", -100),
+    pay("2026-10-02"),
+    pay("2026-10-16"),
+    pay("2026-10-30"),
+    pay("2026-11-13"),
+    pay("2026-11-27"),
+  ];
+  const starts = (transactions: Transaction[], list: Account[]) =>
+    keptByPeriod(input(transactions, [], list)).map((p) => p.start);
+  const current = { ...chequing, balanceAsOf: TODAY };
+
+  test("a spending account with no transactions means no period is shown", () => {
+    expect(starts(fortnights, [current, { ...card, balanceAsOf: TODAY }])).toEqual([]);
+  });
+
+  test("a period after an account's history ends is not shown", () => {
+    // The card came from a statement that stops on 2026-10-20, mid-period.
+    const transactions = [
+      ...fortnights,
+      t("card", "2026-09-01", -100),
+      t("card", "2026-10-20", -5000),
+    ];
+    expect(starts(transactions, [current, { ...card, balanceAsOf: null }])).toEqual(["2026-10-02"]);
+    expect(starts(transactions, [current, { ...card, balanceAsOf: "2026-10-20" }])).toEqual([
+      "2026-10-02",
+    ]);
+  });
+
+  test("a period is shown when history reaches its last day, the day before the next pay", () => {
+    const transactions = [...fortnights, t("card", "2026-09-01", -100)];
+    const through = (date: string) =>
+      starts(transactions, [current, { ...card, balanceAsOf: date }]);
+    expect(through("2026-10-29")).toEqual(["2026-10-02", "2026-10-16"]);
+    expect(through("2026-10-28")).toEqual(["2026-10-02"]);
+  });
+
+  test("an account with no recent activity is covered up to the date of its balance", () => {
+    const transactions = [...fortnights, t("card", "2026-09-01", -100)];
+    expect(starts(transactions, [current, { ...card, balanceAsOf: TODAY }])).toEqual([
+      "2026-10-02",
+      "2026-10-16",
+      "2026-10-30",
+      "2026-11-13",
+    ]);
+  });
+
+  test("the account the pay lands in is held to the same rule", () => {
+    // Chequing has no balance date, so its history ends at the last pay, 2026-11-27.
+    const transactions = [...fortnights, t("card", "2026-09-01", -100)];
+    expect(
+      starts(transactions, [
+        { ...chequing, balanceAsOf: null },
+        { ...card, balanceAsOf: TODAY },
+      ]),
+    ).toHaveLength(4);
+  });
+
+  test("usual pace is worked out from covered periods only", () => {
+    const transactions = [
+      ...fortnights,
+      t("card", "2026-09-01", -100),
+      t("card", "2026-10-20", -5000),
+    ];
+    expect(
+      usualPace(input(transactions, [], [current, { ...card, balanceAsOf: null }])),
+    ).toBeNull();
+    expect(
+      usualPace(input(transactions, [], [current, { ...card, balanceAsOf: TODAY }])),
+    ).toMatchObject({ periodsCompared: 4 });
+  });
+});
+
+describe("foreign-currency history older than the stored rates", () => {
+  const rates: FxRate[] = [{ date: "2026-11-01", from: "USD", to: "CAD", rate: 1.4 }];
+  const history = [
+    t("chq", "2024-06-01", -100),
+    t("card", "2024-06-01", -9900, { currency: "USD" }), // long before the first rate
+    pay("2026-10-02"),
+    t("card", "2026-10-05", -10000, { currency: "USD" }), // in a period, before the first rate
+    pay("2026-10-16"),
+    pay("2026-10-30"),
+    pay("2026-11-13"),
+    pay("2026-11-27"),
+    t("card", "2026-12-01", -1000, { currency: "USD" }),
+  ];
+
+  test("kept uses the earliest rate instead of failing", () => {
+    const result = keptByPeriod(input(history, rates));
+    expect(result).toHaveLength(4);
+    expect(result[0]).toMatchObject({ start: "2026-10-02", moneyOut: 14000 });
+  });
+
+  test("usual pace does not fail either", () => {
+    expect(usualPace(input(history, rates))).toMatchObject({
+      current: 1400,
+      usual: 0,
+      periodsCompared: 4,
+    });
+  });
+
+  test("a currency with no rate at all is only a problem inside a reported period", () => {
+    const old = t("card", "2024-06-02", -500, { currency: "EUR" });
+    expect(keptByPeriod(input([...history, old], rates))).toHaveLength(4);
+    expect(usualPace(input([...history, old], rates))).not.toBeNull();
+
+    const recent = t("card", "2026-11-15", -500, { currency: "EUR" });
+    expect(() => keptByPeriod(input([...history, recent], rates))).toThrow(MissingRateError);
   });
 });
 

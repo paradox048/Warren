@@ -60,9 +60,12 @@ export interface CashFlowProjection {
   readonly lookAhead: readonly ProjectedItem[];
   readonly lowestBalance: number;
   readonly lowestBalanceDate: IsoDate;
-  /** The lowest running balance before the horizon, after set-asides. */
+  /**
+   * The lowest balance before the horizon, after set-asides. Pay that is due today or
+   * overdue has not posted, so it is not credited against today's charges here.
+   */
   readonly lowestBeforeHorizon: number;
-  /** The running balance goes below zero before the horizon. */
+  /** That balance goes below zero before the horizon. */
   readonly shortfall: boolean;
   /** There is a shortfall, and there would be none if the set-aside money were used. */
   readonly shortfallOnlyFromSetAside: boolean;
@@ -222,6 +225,11 @@ export function projectCashFlow(input: CashFlowInput): CashFlowProjection {
   let lowestBalance = balance;
   let lowestBalanceDate = today;
   let lowestBeforeHorizon = balance;
+  // The shortfall test, unlike the look-ahead line, does not let today's charges be paid
+  // from a deposit placed at today: that deposit is due or overdue and has not posted,
+  // so today's charges are measured against the money actually held. From tomorrow on
+  // the deposit is expected to have arrived and the two balances are the same.
+  let heldToday = balance;
   const timeline: ProjectedItem[] = pending.map((entry) => {
     const { seriesId, label, kind, date, amount, overdue } = entry;
     const item = { seriesId, label, kind, date, amount, overdue };
@@ -230,7 +238,9 @@ export function projectCashFlow(input: CashFlowInput): CashFlowProjection {
       lowestBalance = balance;
       lowestBalanceDate = item.date;
     }
-    if (item.date < horizon && balance < lowestBeforeHorizon) lowestBeforeHorizon = balance;
+    if (item.date === today && item.amount < 0) heldToday += item.amount;
+    const tested = item.date === today ? heldToday : balance;
+    if (item.date < horizon && tested < lowestBeforeHorizon) lowestBeforeHorizon = tested;
     return { ...item, balanceAfter: balance };
   });
 

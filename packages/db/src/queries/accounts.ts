@@ -4,10 +4,11 @@ import {
   type AccountType,
   type RegisteredType,
 } from "@warren/core";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, isNotNull } from "drizzle-orm";
 import type { Executor } from "../client";
-import { accounts } from "../schema";
+import { accounts, transactions } from "../schema";
 import { toAccount } from "./rows";
+import { clearTransferPairs } from "./transactions";
 
 export async function listAccounts(db: Executor, userId: string): Promise<Account[]> {
   const rows = await db
@@ -120,10 +121,32 @@ export async function upsertProviderAccount(
   return toAccount(row as NonNullable<typeof row>);
 }
 
+/**
+ * Deletes the account and everything under it. Transfers into or out of it lose their
+ * other half, so the halves left in other accounts are un-paired.
+ */
 export async function deleteAccount(db: Executor, userId: string, id: string): Promise<boolean> {
-  const rows = await db
-    .delete(accounts)
-    .where(and(eq(accounts.userId, userId), eq(accounts.id, id)))
-    .returning({ id: accounts.id });
-  return rows.length > 0;
+  return db.transaction(async (tx) => {
+    const paired = await tx
+      .selectDistinct({ transferPairId: transactions.transferPairId })
+      .from(transactions)
+      .where(
+        and(
+          eq(transactions.userId, userId),
+          eq(transactions.accountId, id),
+          isNotNull(transactions.transferPairId),
+        ),
+      );
+    const rows = await tx
+      .delete(accounts)
+      .where(and(eq(accounts.userId, userId), eq(accounts.id, id)))
+      .returning({ id: accounts.id });
+    if (rows.length === 0) return false;
+    await clearTransferPairs(
+      tx,
+      userId,
+      paired.map((p) => p.transferPairId),
+    );
+    return true;
+  });
 }

@@ -37,7 +37,7 @@ import {
   listSeries,
   updateSeriesDecision,
 } from "./recurring";
-import { insertNewTransactions, listAllTransactions } from "./transactions";
+import { insertNewTransactions, listAllTransactions, setTransferPairs } from "./transactions";
 
 async function userWithAccount(tx: Tx) {
   const userId = await createTestUser(tx);
@@ -274,6 +274,70 @@ describe("connections", () => {
       expect(await listAllTransactions(tx, userId)).toEqual([]);
     }));
 
+  test("a sync that finishes after a disconnect does not bring the connection back", () =>
+    withRollback(async (tx) => {
+      const userId = await createTestUser(tx);
+      const c = await createConnection(tx, userId, {
+        provider: "plaid",
+        institution: "Example Bank",
+        accessTokenEnc: "t",
+      });
+      expect(await recordSyncSuccess(tx, userId, c.id, "cursor-1")).toBe(true);
+      await disconnectConnection(tx, userId, c.id);
+
+      expect(await recordSyncSuccess(tx, userId, c.id, "cursor-2")).toBe(false);
+      expect(
+        await recordSyncFailure(tx, userId, c.id, { kind: "auth", code: "X", reason: "x" }),
+      ).toBe(0);
+      expect(await getConnectionForSync(tx, userId, c.id)).toMatchObject({
+        status: "disconnected",
+        cursor: null,
+        accessTokenEnc: null,
+        consecutiveFailures: 0,
+        lastErrorCode: null,
+      });
+    }));
+
+  test("purging un-pairs transfers whose other half is in an account that remains", () =>
+    withRollback(async (tx) => {
+      const userId = await createTestUser(tx);
+      const c = await createConnection(tx, userId, {
+        provider: "plaid",
+        institution: "Example Bank",
+        accessTokenEnc: "t",
+      });
+      const linked = await upsertProviderAccount(tx, userId, c.id, {
+        providerAccountId: "a1",
+        name: "Chequing",
+        type: "chequing",
+        currency: "CAD",
+        balance: 1,
+      });
+      const manual = await createAccount(tx, userId, {
+        name: "Savings",
+        type: "savings",
+        currency: "CAD",
+      });
+      const row = (amount: number, providerId: string | null) => ({
+        date: "2026-11-05",
+        amount,
+        currency: "CAD",
+        description: "TRANSFER",
+        merchant: "TRANSFER",
+        source: providerId ? ("plaid" as const) : ("import" as const),
+        providerId,
+      });
+      const [out] = (await insertNewTransactions(tx, userId, linked.id, [row(-50000, "p1")]))
+        .inserted;
+      const [inn] = (await insertNewTransactions(tx, userId, manual.id, [row(50000, null)]))
+        .inserted;
+      await setTransferPairs(tx, userId, [{ outflowId: out!.id, inflowId: inn!.id }]);
+
+      expect(await purgeConnection(tx, userId, c.id)).toBe(true);
+      const left = await listAllTransactions(tx, userId);
+      expect(left.map((t) => [t.id, t.transferPairId])).toEqual([[inn!.id, null]]);
+    }));
+
   test("a webhook finds its connection by the provider's item id", () =>
     withRollback(async (tx) => {
       const userId = await createTestUser(tx);
@@ -329,12 +393,12 @@ describe("alerts", () => {
         "shortfall|2026-12-25",
       ]);
       expect(await listAlerts(tx, userId, { includeResolved: true })).toHaveLength(3);
-      // A resolved alert's key stays used, so the same event does not alert again.
+      // A resolved alert that happens again is reopened, so the user is told again.
       expect(
         await insertAlerts(tx, userId, [
           { type: "shortfall", dedupeKey: "shortfall|2026-12-11", message: "a" },
         ]),
-      ).toBe(0);
+      ).toBe(1);
     }));
 });
 

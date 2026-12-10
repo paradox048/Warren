@@ -1,73 +1,7 @@
-import { daysBetween, type CashFlowResponse } from "@warren/core";
-import { list, money, onDay, plural, relativeDay, spareUntil } from "@/lib/format";
+import type { CashFlowResponse } from "@warren/core";
+import { onDay, plural } from "@/lib/format";
+import { sumTerms } from "@/lib/sum";
 import { cx } from "../ui";
-
-interface Term {
-  readonly sign: "+" | "\u2212" | "=" | null;
-  readonly amount: string;
-  readonly note: string;
-  readonly tone?: "accent" | "income" | "shortfall";
-}
-
-/** More account terms than this collapse into one total (spec 14.3). */
-const MAX_ACCOUNT_TERMS = 3;
-
-/** The terms of the sum under the headline: what you have, less what is spoken for, is spare. */
-export function sumTerms({ projection, accounts }: CashFlowResponse): Term[] {
-  const terms: Term[] = [];
-  const stale = (asOf: string | null) =>
-    asOf !== null && daysBetween(asOf, projection.today) > 1
-      ? `, as of ${relativeDay(asOf, projection.today).replace(/^on /, "")}`
-      : "";
-
-  if (accounts.length > MAX_ACCOUNT_TERMS) {
-    terms.push({
-      sign: null,
-      amount: money(projection.spendableNow),
-      note: `across ${plural(accounts.length, "account")}`,
-    });
-  } else {
-    // Money you have first, then what you owe.
-    for (const account of [...accounts].sort((a, b) => b.balance - a.balance)) {
-      const owed = account.balance < 0 || account.type === "credit";
-      terms.push({
-        sign: terms.length === 0 ? null : owed ? "\u2212" : "+",
-        amount: money(Math.abs(account.balance)),
-        note: `${owed ? "owed on" : "in"} ${account.name}${stale(account.balanceAsOf)}`,
-      });
-    }
-  }
-
-  const committed = projection.committed;
-  const first = committed[0];
-  terms.push({
-    sign: "\u2212",
-    amount: money(projection.committedTotal),
-    note:
-      committed.length === 0
-        ? "spoken for: nothing is due"
-        : committed.length === 1 && first
-          ? `spoken for: ${first.label}, ${first.overdue ? "expected by now" : relativeDay(first.date, projection.today)}`
-          : committed.length <= 3
-            ? `spoken for: ${list(committed.map((c) => c.label))}`
-            : `spoken for: ${plural(committed.length, "charge")}`,
-  });
-  if (projection.setAside > 0) {
-    terms.push({
-      sign: "\u2212",
-      amount: money(projection.setAside),
-      note: "set aside by you",
-      tone: "income",
-    });
-  }
-  terms.push({
-    sign: "=",
-    amount: money(projection.spare),
-    note: spareUntil(projection.horizon, projection.horizonReason),
-    tone: projection.spare < 0 ? "shortfall" : "accent",
-  });
-  return terms;
-}
 
 export function Sum({ data }: { data: CashFlowResponse }) {
   const terms = sumTerms(data);

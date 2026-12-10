@@ -10,6 +10,7 @@ import {
   listSeries,
   listSnapshots,
   recordSyncFailure,
+  saveRates,
 } from "@warren/db";
 import { createTestUser, withRollback } from "@warren/db/testing";
 import { parseStatement } from "@warren/providers";
@@ -76,6 +77,101 @@ describe("importStatement", () => {
       expect((await listAccounts(tx, userId))[0]).toMatchObject({
         balance: -40000,
         balanceAsOf: "2026-11-30",
+      });
+    }));
+
+  test("an older statement's balance never replaces a newer stored one", () =>
+    withRollback(async (tx) => {
+      const userId = await createTestUser(tx);
+      const account = await createAccount(tx, userId, {
+        name: "Chequing",
+        type: "chequing",
+        currency: "CAD",
+      });
+      const ofx = (asOf: string, balance: string, rows: [string, string][]) =>
+        parse(
+          `<OFX><STMTRS><CURDEF>CAD<BANKTRANLIST>${rows
+            .map(([d, a]) => `<STMTTRN><DTPOSTED>${d}<TRNAMT>${a}<NAME>CORNER SHOP</STMTTRN>`)
+            .join(
+              "",
+            )}</BANKTRANLIST><LEDGERBAL><BALAMT>${balance}<DTASOF>${asOf}</LEDGERBAL></STMTRS></OFX>`,
+        );
+      const october = ofx("20261031", "1000.00", [["20261015", "-40.00"]]);
+      await importStatement(tx, userId, account.id, october, { today: TODAY });
+      expect((await listAccounts(tx, userId))[0]).toMatchObject({
+        balance: 100000,
+        balanceAsOf: "2026-10-31",
+      });
+
+      // November arrives as a CSV with no balance: its rows move the balance forward.
+      const november = parse("2026-11-12,GROCER,150.00,\n2026-11-28,HARDWARE,50.00,\n");
+      await importStatement(tx, userId, account.id, november, { today: TODAY });
+      expect((await listAccounts(tx, userId))[0]).toMatchObject({
+        balance: 80000,
+        balanceAsOf: "2026-11-28",
+      });
+
+      // October again, by mistake: nothing is added and the balance stays where it was.
+      expect(
+        await importStatement(tx, userId, account.id, october, { today: TODAY }),
+      ).toMatchObject({ added: 0, skipped: 1 });
+      // An older statement with rows not seen before: history is filled in, the balance kept.
+      const september = ofx("20260930", "310.00", [["20260910", "-25.00"]]);
+      expect(
+        await importStatement(tx, userId, account.id, september, { today: TODAY }),
+      ).toMatchObject({ added: 1 });
+      // The same goes for an older balance typed into the form.
+      await importStatement(tx, userId, account.id, october, {
+        today: TODAY,
+        balance: 5,
+        balanceAsOf: "2026-11-27",
+      });
+      expect((await listAccounts(tx, userId))[0]).toMatchObject({
+        balance: 80000,
+        balanceAsOf: "2026-11-28",
+      });
+      expect((await listSnapshots(tx, userId)).at(-1)).toMatchObject({
+        date: TODAY,
+        balance: 80000,
+      });
+
+      // A balance dated the same day or later does replace it.
+      await importStatement(tx, userId, account.id, october, {
+        today: TODAY,
+        balance: 76000,
+        balanceAsOf: "2026-11-28",
+      });
+      expect((await listAccounts(tx, userId))[0]).toMatchObject({
+        balance: 76000,
+        balanceAsOf: "2026-11-28",
+      });
+      // A file cannot know a balance from after today.
+      const future = ofx("20270115", "9999.00", [["20261101", "-1.00"]]);
+      await importStatement(tx, userId, account.id, future, { today: TODAY });
+      expect((await listAccounts(tx, userId))[0]).toMatchObject({
+        balance: 76000,
+        balanceAsOf: "2026-11-28",
+      });
+    }));
+
+  test("rows dated after a given balance are added to it", () =>
+    withRollback(async (tx) => {
+      const userId = await createTestUser(tx);
+      const account = await createAccount(tx, userId, {
+        name: "Chequing",
+        type: "chequing",
+        currency: "CAD",
+      });
+      await importStatement(
+        tx,
+        userId,
+        account.id,
+        parse("2026-11-20,BEFORE,10.00,\n2026-12-03,AFTER,25.00,\n"),
+        { today: TODAY, balance: 50000, balanceAsOf: "2026-12-01" },
+      );
+      expect((await listAccounts(tx, userId))[0]).toMatchObject({
+        balance: 47500,
+        balanceAsOf: "2026-12-03",
       });
     }));
 
@@ -204,6 +300,23 @@ describe("the demo household in the database", () => {
       const snapshots = await listSnapshots(tx, userId);
       expect(snapshots.length).toBe(6 * 53);
       expect((await listAlerts(tx, userId)).length).toBeGreaterThan(0);
+    }));
+
+  test("seeding never replaces an exchange rate that is already stored", () =>
+    withRollback(async (tx) => {
+      // Rates are shared by every user. One stored for the very day the demo would write.
+      await saveRates(tx, [{ date: "2025-11-04", from: "USD", to: "CAD", rate: 1.3621 }]);
+      await seedDemo(tx, await createTestUser(tx, "first"), TODAY);
+      expect(await listRates(tx)).toEqual([
+        { date: "2025-11-04", from: "USD", to: "CAD", rate: 1.3621 },
+      ]);
+    }));
+
+  test("seeding adds no made-up rate when an earlier real one already covers that day", () =>
+    withRollback(async (tx) => {
+      await saveRates(tx, [{ date: "2025-10-31", from: "USD", to: "CAD", rate: 1.3712 }]);
+      await seedDemo(tx, await createTestUser(tx, "second"), TODAY);
+      expect((await listRates(tx)).map((r) => [r.date, r.rate])).toEqual([["2025-10-31", 1.3712]]);
     }));
 
   test("importing a card statement into it adds a subscription and lowers what is spare", () =>

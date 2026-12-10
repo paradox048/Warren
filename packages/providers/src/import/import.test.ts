@@ -14,10 +14,32 @@ describe("parseCents", () => {
     [".5", 50],
     ["0.07", 7],
     ["19.99", 1999],
+    ["1,234", 123400],
+    ["1,234,567.89", 123456789],
+    // A decimal comma, as OFX allows and French-language exports write.
+    ["-12,50", -1250],
+    ["1234,56", 123456],
+    ["1 234,56", 123456],
+    ["0,5", 50],
   ])("%s", (text, cents) => {
     expect(parseCents(text)).toBe(cents);
   });
-  test.each(["", "abc", "1.234", "1.2.3", "-", "."])("rejects %j", (text) => {
+  test.each([
+    "",
+    "abc",
+    "1.234",
+    "1.2.3",
+    "-",
+    ".",
+    // Neither grouped in threes nor a decimal comma: refused, not guessed at.
+    "1.234,56",
+    "12,345,6",
+    "1,2,3",
+    "12,3456",
+    "1234,567",
+    ",50",
+    "1,23.45",
+  ])("rejects %j", (text) => {
     expect(parseCents(text)).toBeNull();
   });
 });
@@ -153,6 +175,51 @@ describe("OFX and QFX", () => {
       /Line \d+: .*date/,
     );
     expect(() => parseOfx(XML.replace("-18.99", "lots"))).toThrow(/amount/);
+  });
+
+  test("amounts with a decimal comma are read as written, not 100 times larger", () => {
+    const parsed = parseOfx(
+      "<OFX><STMTRS><CURDEF>CAD<BANKTRANLIST><STMTTRN><DTPOSTED>20261110<TRNAMT>-12,50<NAME>BOULANGERIE FICTIVE</STMTTRN></BANKTRANLIST><LEDGERBAL><BALAMT>1234,56<DTASOF>20261130</LEDGERBAL></STMTRS></OFX>",
+    );
+    expect(parsed.rows).toEqual([
+      { date: "2026-11-10", amount: -1250, description: "BOULANGERIE FICTIVE" },
+    ]);
+    expect(parsed.balance).toEqual({ amount: 123456, asOf: "2026-11-30" });
+  });
+
+  test("a file with statements for more than one account is refused", () => {
+    const statement = (account: string, amount: string) =>
+      `<STMTTRNRS><STMTRS><CURDEF>CAD<BANKACCTFROM><ACCTID>${account}</BANKACCTFROM><BANKTRANLIST><STMTTRN><DTPOSTED>20261110<TRNAMT>${amount}<NAME>TRANSFER</STMTTRN></BANKTRANLIST><LEDGERBAL><BALAMT>100.00<DTASOF>20261130</LEDGERBAL></STMTRS></STMTTRNRS>`;
+    const two = `<OFX><BANKMSGSRSV1>${statement("000111", "-50.00")}${statement("000222", "50.00")}</BANKMSGSRSV1></OFX>`;
+    expect(() => parseOfx(two)).toThrow(StatementError);
+    expect(() => parseOfx(two)).toThrow(/more than one account.*one account per file/);
+    // A bank statement and a card statement together are refused the same way.
+    expect(() => parseOfx(SGML.replace("</OFX>", "") + XML.replace(/^[\s\S]*?<OFX>/, ""))).toThrow(
+      /more than one account/,
+    );
+    expect(parseOfx(`<OFX>${statement("000111", "-50.00")}</OFX>`).rows).toHaveLength(1);
+  });
+
+  test("a very long statement parses in time proportional to its size", () => {
+    const count = 60_000;
+    const text =
+      "<OFX>\n<BANKTRANLIST>\n" +
+      "<STMTTRN>\n<DTPOSTED>20260105\n<TRNAMT>-1.00\n<NAME>CORNER SHOP\n</STMTTRN>\n".repeat(
+        count,
+      ) +
+      "</BANKTRANLIST>\n</OFX>";
+    const started = performance.now();
+    expect(parseOfx(text).rows).toHaveLength(count);
+    // The quadratic version took minutes on a file this size.
+    expect(performance.now() - started).toBeLessThan(5_000);
+    // The line number is still reported for the row that cannot be read.
+    const broken = text.replace(
+      /<TRNAMT>-1\.00\n(?=<NAME>CORNER SHOP\n<\/STMTTRN>\n<\/BANKTRANLIST>)/,
+      "",
+    );
+    expect(() => parseOfx(broken)).toThrow(
+      `Line ${3 + (count - 1) * 5}: A transaction has no readable amount`,
+    );
   });
 });
 

@@ -1,8 +1,9 @@
 import type { Connection, Source } from "@warren/core";
-import { and, asc, eq, ne, sql } from "drizzle-orm";
+import { and, asc, eq, isNotNull, ne, sql } from "drizzle-orm";
 import type { Executor } from "../client";
-import { connections } from "../schema";
+import { accounts, connections, transactions } from "../schema";
 import { toConnection } from "./rows";
+import { clearTransferPairs } from "./transactions";
 
 /** After this many failures in a row the user is offered a statement import (spec 13.9). */
 export const FAILURES_BEFORE_ALERT = 3;
@@ -56,11 +57,18 @@ export async function reconnect(
   userId: string,
   id: string,
   accessTokenEnc: string,
+  /**
+   * Set when the institution handed back a new connection of its own (the old one was
+   * forgotten on disconnect). The sync then starts from the beginning; rows Warren
+   * already has are recognised and skipped.
+   */
+  providerItemId?: string | null,
 ): Promise<boolean> {
   const rows = await db
     .update(connections)
     .set({
       accessTokenEnc,
+      ...(providerItemId ? { providerItemId, cursor: null } : {}),
       status: "healthy",
       consecutiveFailures: 0,
       lastErrorCode: null,
@@ -71,13 +79,28 @@ export async function reconnect(
   return rows.length > 0;
 }
 
+/**
+ * A sync reads the connection, waits on the provider, then writes. The user may have
+ * disconnected in between, and the result of that sync must not bring the connection back.
+ */
+const stillConnected = (userId: string, id: string) =>
+  and(
+    eq(connections.userId, userId),
+    eq(connections.id, id),
+    ne(connections.status, "disconnected"),
+  );
+
+/**
+ * Records a finished sync. Returns false, changing nothing, when the connection is gone
+ * or was disconnected while the sync ran; the caller should then discard what it fetched.
+ */
 export async function recordSyncSuccess(
   db: Executor,
   userId: string,
   id: string,
   cursor: string | null,
-): Promise<void> {
-  await db
+): Promise<boolean> {
+  const rows = await db
     .update(connections)
     .set({
       cursor,
@@ -87,12 +110,16 @@ export async function recordSyncSuccess(
       lastErrorCode: null,
       lastErrorReason: null,
     })
-    .where(and(eq(connections.userId, userId), eq(connections.id, id)));
+    .where(stillConnected(userId, id))
+    .returning({ id: connections.id });
+  return rows.length > 0;
 }
 
 /**
  * Records a failed sync. A login problem needs the user (`needs_reconnect`); anything
- * else is treated as temporary (`degraded`). Returns the number of failures in a row.
+ * else is treated as temporary (`degraded`). Returns the number of failures in a row,
+ * or 0, changing nothing, when the connection is gone or was disconnected meanwhile:
+ * there is then nothing to tell the user about.
  */
 export async function recordSyncFailure(
   db: Executor,
@@ -108,7 +135,7 @@ export async function recordSyncFailure(
       lastErrorCode: failure.code,
       lastErrorReason: failure.reason,
     })
-    .where(and(eq(connections.userId, userId), eq(connections.id, id)))
+    .where(stillConnected(userId, id))
     .returning({ failures: connections.consecutiveFailures });
   return row?.failures ?? 0;
 }
@@ -127,13 +154,37 @@ export async function disconnectConnection(
   return rows.length > 0;
 }
 
-/** Deletes the connection with its accounts and everything under them. */
+/**
+ * Deletes the connection with its accounts and everything under them. Transfers between
+ * those accounts and the ones that remain lose a half, so the remaining halves are
+ * un-paired.
+ */
 export async function purgeConnection(db: Executor, userId: string, id: string): Promise<boolean> {
-  const rows = await db
-    .delete(connections)
-    .where(and(eq(connections.userId, userId), eq(connections.id, id)))
-    .returning({ id: connections.id });
-  return rows.length > 0;
+  return db.transaction(async (tx) => {
+    const paired = await tx
+      .selectDistinct({ transferPairId: transactions.transferPairId })
+      .from(transactions)
+      .innerJoin(accounts, eq(accounts.id, transactions.accountId))
+      .where(
+        and(
+          eq(transactions.userId, userId),
+          eq(accounts.userId, userId),
+          eq(accounts.connectionId, id),
+          isNotNull(transactions.transferPairId),
+        ),
+      );
+    const rows = await tx
+      .delete(connections)
+      .where(and(eq(connections.userId, userId), eq(connections.id, id)))
+      .returning({ id: connections.id });
+    if (rows.length === 0) return false;
+    await clearTransferPairs(
+      tx,
+      userId,
+      paired.map((p) => p.transferPairId),
+    );
+    return true;
+  });
 }
 
 /**

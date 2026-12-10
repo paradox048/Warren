@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { AccountType } from "@warren/core";
 import { Card, cx, Failed, H2, Loading, PageTitle } from "@/components/ui";
 import { api, errorMessage, keys } from "@/lib/api";
+import { axisTicks } from "@/lib/chart";
 import { longDate, money, moneyRound, shortDate } from "@/lib/format";
 
 const TYPE_LABEL: Readonly<Record<AccountType, string>> = {
@@ -47,10 +48,11 @@ export default function NetWorthPage() {
     +(H - 10 - ((value - (low - pad)) / (high - low + 2 * pad)) * (H - 20)).toFixed(1);
   const x = (index: number) => +((index / Math.max(1, series.length - 1)) * W).toFixed(1);
   const line = series.map((p, i) => `${i === 0 ? "M" : "L"}${x(i)},${y(p.netWorth)}`).join(" ");
-  const ticks =
-    series.length > 1
-      ? [0, 0.25, 0.5, 0.75, 1].map((f) => Math.round(f * (series.length - 1)))
-      : [];
+  const ticks = axisTicks(series.length);
+  // A flat line has one value, and one label.
+  const levels = [high, (low + high) / 2, low].filter(
+    (v, i, all) => all.findIndex((other) => moneyRound(other) === moneyRound(v)) === i,
+  );
 
   return (
     <>
@@ -80,7 +82,7 @@ export default function NetWorthPage() {
                 className="absolute inset-0 h-full w-full overflow-visible"
               >
                 <path
-                  d={[low, (low + high) / 2, high].map((v) => `M0,${y(v)} H${W}`).join(" ")}
+                  d={levels.map((v) => `M0,${y(v)} H${W}`).join(" ")}
                   className="fill-none stroke-line"
                   strokeWidth={1}
                   vectorEffect="non-scaling-stroke"
@@ -96,7 +98,7 @@ export default function NetWorthPage() {
               </svg>
             </div>
             <div aria-hidden="true" className="n relative h-[240px] text-xs text-muted">
-              {[high, (low + high) / 2, low].map((v) => (
+              {levels.map((v) => (
                 <span
                   key={v}
                   className="absolute left-0 -translate-y-1/2"

@@ -1,5 +1,5 @@
 import type { Alert, AlertType } from "@warren/core";
-import { and, desc, eq, isNull, like, ne } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, like, ne, sql } from "drizzle-orm";
 import type { Executor } from "../client";
 import { alerts } from "../schema";
 import { toAlert } from "./rows";
@@ -12,17 +12,25 @@ export interface NewAlert {
   readonly message: string;
 }
 
-/** Stores alerts. An alert whose key was already used is ignored, so events alert once. */
+/**
+ * Stores alerts. While an alert with the same key is open, a second one is ignored, so an
+ * event alerts once. When the earlier one was resolved, the condition has come back (a
+ * shortfall that cleared and returned, a connection that recovered and failed again): the
+ * row is opened again as a new, unread alert. Returns how many were raised or reopened.
+ */
 export async function insertAlerts(
   db: Executor,
   userId: string,
   items: readonly NewAlert[],
 ): Promise<number> {
   if (items.length === 0) return 0;
+  // One statement may not touch a row twice, so a key repeated in the batch is sent once.
+  const byKey = new Map<string, NewAlert>();
+  for (const item of items) if (!byKey.has(item.dedupeKey)) byKey.set(item.dedupeKey, item);
   const rows = await db
     .insert(alerts)
     .values(
-      items.map((a) => ({
+      [...byKey.values()].map((a) => ({
         userId,
         type: a.type,
         seriesId: a.seriesId ?? null,
@@ -31,7 +39,19 @@ export async function insertAlerts(
         message: a.message,
       })),
     )
-    .onConflictDoNothing({ target: [alerts.userId, alerts.dedupeKey] })
+    .onConflictDoUpdate({
+      target: [alerts.userId, alerts.dedupeKey],
+      set: {
+        type: sql`excluded.type`,
+        seriesId: sql`excluded.series_id`,
+        connectionId: sql`excluded.connection_id`,
+        message: sql`excluded.message`,
+        createdAt: sql`now()`,
+        readAt: null,
+        resolvedAt: null,
+      },
+      setWhere: isNotNull(alerts.resolvedAt),
+    })
     .returning({ id: alerts.id });
   return rows.length;
 }

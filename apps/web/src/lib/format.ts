@@ -126,3 +126,69 @@ export function list(items: readonly string[]): string {
 
 export const plural = (count: number, one: string, many = `${one}s`) =>
   `${count} ${count === 1 ? one : many}`;
+
+/** The currency every total is shown in. Amounts in any other are labelled with theirs. */
+export const HOME_CURRENCY = "CAD";
+
+/** $20.00 for Canadian dollars, "$20.00 USD" for anything else. */
+export function moneyIn(
+  cents: number,
+  currency: string,
+  options: { plus?: boolean; whole?: boolean } = {},
+): string {
+  const text = money(cents, options);
+  return currency === HOME_CURRENCY ? text : `${text} ${currency}`;
+}
+
+/**
+ * Adds amounts up one currency at a time, Canadian dollars first. Different currencies
+ * are never added together here: only the server knows the exchange rate.
+ */
+export function sumByCurrency(
+  items: readonly { readonly currency: string; readonly amount: number }[],
+): { currency: string; amount: number }[] {
+  const totals = new Map<string, number>();
+  for (const item of items)
+    totals.set(item.currency, (totals.get(item.currency) ?? 0) + item.amount);
+  return [...totals]
+    .map(([currency, amount]) => ({ currency, amount }))
+    .sort(
+      (a, b) =>
+        Number(b.currency === HOME_CURRENCY) - Number(a.currency === HOME_CURRENCY) ||
+        a.currency.localeCompare(b.currency),
+    );
+}
+
+/**
+ * What to say after an upcoming charge that falls before the horizon. Only a real payday
+ * is called "your pay": with no regular income the horizon is the end of the month, and
+ * when pay is already late there is no date to be "before".
+ */
+export function beforeHorizonNote(
+  horizon: IsoDate,
+  horizonReason: "payday" | "payday_due" | "month_end",
+): string {
+  if (horizonReason === "payday") return ", before your pay";
+  if (horizonReason === "month_end")
+    return `, before the end of ${monthName(addDays(horizon, -1))}`;
+  return "";
+}
+
+/** How an account's balance is written: the figure, and a word when the sign needs one. */
+export function balanceLabel(
+  balance: number,
+  currency: string,
+  kind: "liability" | "cash" | "other",
+): { amount: string; note: string | null } {
+  if (kind === "liability") {
+    // A debt is stored as a negative balance. Above zero, the lender owes you.
+    return {
+      amount: moneyIn(Math.abs(balance), currency),
+      note: balance > 0 ? "in credit" : "owed",
+    };
+  }
+  return {
+    amount: moneyIn(balance, currency),
+    note: kind === "cash" && balance < 0 ? "overdrawn" : null,
+  };
+}

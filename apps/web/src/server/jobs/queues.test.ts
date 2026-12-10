@@ -1,4 +1,5 @@
-import { createConnection, listRates, saveRates } from "@warren/db";
+import { createConnection, getConnectionForSync, listRates, saveRates } from "@warren/db";
+import { FakeProvider, ProviderError } from "@warren/providers";
 import { createTestUser, TEST_DATABASE_URL, withRollback } from "@warren/db/testing";
 import { PgBoss } from "pg-boss";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
@@ -73,6 +74,35 @@ describe("handleSync and refreshRates", () => {
           "2026-12-09",
         ),
       ).toEqual({ status: "not_found" });
+    }));
+
+  test("a job that fails on every attempt is retried, and counts as one failure", () =>
+    withRollback(async (tx) => {
+      const userId = await createTestUser(tx);
+      const connection = await createConnection(tx, userId, {
+        provider: "plaid",
+        institution: "Fake Bank",
+        accessTokenEnc: null,
+      });
+      const fake = new FakeProvider();
+      fake.failAlways = new ProviderError("temporary", "INSTITUTION_DOWN", "Not answering.");
+      const job = { userId, connectionId: connection.id };
+      const key = Buffer.alloc(32, 1);
+      const attempt = (retryCount: number) =>
+        handleSync(tx, job, key, "2026-12-09", { retryCount, retryLimit: 3 }, () => fake);
+
+      // Every attempt is thrown back to the queue, the last one included.
+      for (const retryCount of [0, 1, 2]) {
+        await expect(attempt(retryCount)).rejects.toThrow("Sync failed: INSTITUTION_DOWN");
+        expect((await getConnectionForSync(tx, userId, connection.id))?.consecutiveFailures).toBe(
+          0,
+        );
+      }
+      await expect(attempt(3)).rejects.toThrow("Sync failed: INSTITUTION_DOWN");
+      expect(await getConnectionForSync(tx, userId, connection.id)).toMatchObject({
+        status: "degraded",
+        consecutiveFailures: 1,
+      });
     }));
 
   test("rates are fetched from the day after the newest stored one", () =>

@@ -3,7 +3,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { SeriesView } from "@warren/core";
 import { api, errorMessage, keys } from "@/lib/api";
-import { INTERVAL_LABEL, money, plural } from "@/lib/format";
+import { INTERVAL_LABEL, moneyIn, plural } from "@/lib/format";
 import { Button, Card, H2 } from "../ui";
 
 /** Charges Warren is not sure repeat. A yes counts them from now on; a no drops them. */
@@ -39,7 +39,8 @@ export function ReviewCard({ waiting }: { waiting: readonly SeriesView[] }) {
                 <span className="font-semibold">{series.label}</span>
                 <span className="text-[13px] text-muted">
                   {series.amountKind === "variable" ? "About " : ""}
-                  {money(series.amount)}, {INTERVAL_LABEL[series.interval].toLowerCase()}. Seen{" "}
+                  {moneyIn(series.amount, series.currency)},{" "}
+                  {INTERVAL_LABEL[series.interval].toLowerCase()}. Seen{" "}
                   {plural(series.occurrences, "time")}.
                 </span>
               </span>

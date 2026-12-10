@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { Button, Card, cx, Failed, H2, Loading, PageTitle } from "@/components/ui";
 import { api, errorMessage, keys } from "@/lib/api";
-import { INTERVAL_LABEL, list, money, onDay, plural } from "@/lib/format";
+import { INTERVAL_LABEL, list, money, moneyIn, onDay, plural, sumByCurrency } from "@/lib/format";
 
 type Period = "month" | "year";
 
@@ -22,7 +22,7 @@ export default function RecurringPage() {
     onSuccess: (_result, { series, action }) => {
       setNotice(
         action === "cancel"
-          ? `${series.label} is out of your totals. That frees up ${money(series.yearlyAmount)} a year.`
+          ? `${series.label} is out of your totals. That frees up ${moneyIn(series.yearlyAmount, series.currency)} a year.`
           : `${series.label} is counted again.`,
       );
       return Promise.all([
@@ -40,9 +40,11 @@ export default function RecurringPage() {
     );
 
   const today = cashFlow.data?.projection.today;
-  const { series, totals } = recurring.data;
-  const show = (s: Pick<SeriesView, "monthlyAmount" | "yearlyAmount">) =>
-    period === "year" ? `${money(s.yearlyAmount)} a year` : `${money(s.monthlyAmount)} a month`;
+  const { series, totals, currency: shownIn } = recurring.data;
+  const per = period === "year" ? "a year" : "a month";
+  /** A series' cost in its own currency, labelled when that is not Canadian dollars. */
+  const show = (s: Pick<SeriesView, "monthlyAmount" | "yearlyAmount" | "currency">) =>
+    `${moneyIn(period === "year" ? s.yearlyAmount : s.monthlyAmount, s.currency)} ${per}`;
   const next = (s: SeriesView) => (today ? `Next ${onDay(s.nextDate, today)}` : "");
 
   const live = series.filter((s) => s.counted || s.status === "cancelled");
@@ -58,13 +60,17 @@ export default function RecurringPage() {
   const counted = series.filter((s) => s.counted && s.kind !== "income");
   const saving = counted.some((s) => s.kind === "saving");
   const activeSubs = subscriptions.filter((s) => s.status === "active");
-  const largest = Math.max(1, ...subscriptions.map((s) => s.yearlyAmount));
-  const subsTotal = activeSubs.reduce(
-    (sum, s) => ({
-      monthlyAmount: sum.monthlyAmount + s.monthlyAmount,
-      yearlyAmount: sum.yearlyAmount + s.yearlyAmount,
-    }),
-    { monthlyAmount: 0, yearlyAmount: 0 },
+  // A bar compares like with like: only charges in the currency the totals are shown in
+  // get one, because the browser has no exchange rate to compare the others with.
+  const comparable = (s: SeriesView) => s.currency === shownIn;
+  const largest = Math.max(1, ...subscriptions.filter(comparable).map((s) => s.yearlyAmount));
+  const allComparable = subscriptions.every(comparable);
+  // One total for each currency; they are never added together here.
+  const subsTotals = sumByCurrency(
+    activeSubs.map((s) => ({
+      currency: s.currency,
+      amount: period === "year" ? s.yearlyAmount : s.monthlyAmount,
+    })),
   );
 
   return (
@@ -73,7 +79,7 @@ export default function RecurringPage() {
         <PageTitle>
           {counted.length === 0
             ? "Warren has not found any regular charges yet."
-            : `You have ${plural(counted.length, "regular charge")}. ${saving ? "Not counting what you save, they" : "They"} take ${show({ monthlyAmount: totals.monthly, yearlyAmount: totals.yearly })}.`}
+            : `You have ${plural(counted.length, "regular charge")}. ${saving ? "Not counting what you save, they" : "They"} take ${money(period === "year" ? totals.yearly : totals.monthly)} ${per}.`}
         </PageTitle>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
           <div role="group" aria-label="Show amounts" className="flex rounded-xl bg-surface p-1">
@@ -102,8 +108,12 @@ export default function RecurringPage() {
         <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1.5">
           <H2>Subscriptions</H2>
           <p className="n m-0 text-muted">
-            {plural(activeSubs.length, "subscription")}, {show(subsTotal)}. The bars compare what
-            each costs over a year.
+            {plural(activeSubs.length, "subscription")}
+            {subsTotals.length > 0
+              ? `, ${list(subsTotals.map((t) => `${moneyIn(t.amount, t.currency)} ${per}`))}`
+              : ""}
+            . The bars compare what each costs over a year
+            {allComparable ? "" : `, for charges in ${shownIn}`}.
           </p>
         </div>
         {subscriptions.length === 0 ? (
@@ -137,10 +147,12 @@ export default function RecurringPage() {
                     aria-hidden="true"
                     className="h-2.5 flex-[2_1_160px] rounded-full bg-ground"
                   >
-                    <span
-                      className="block h-2.5 rounded-full bg-accent"
-                      style={{ width: `${((s.yearlyAmount / largest) * 100).toFixed(1)}%` }}
-                    />
+                    {comparable(s) ? (
+                      <span
+                        className="block h-2.5 rounded-full bg-accent"
+                        style={{ width: `${((s.yearlyAmount / largest) * 100).toFixed(1)}%` }}
+                      />
+                    ) : null}
                   </span>
                   <span className="flex-[0_0_140px] text-right font-semibold">{show(s)}</span>
                   <Button
@@ -209,7 +221,7 @@ export default function RecurringPage() {
                       </span>
                     </span>
                     <span className="font-semibold text-income">
-                      {money(s.amount, { plus: true })}
+                      {moneyIn(s.amount, s.currency, { plus: true })}
                     </span>
                   </div>
                 ))}

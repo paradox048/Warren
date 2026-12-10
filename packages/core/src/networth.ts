@@ -1,5 +1,5 @@
 import { addDays, type IsoDate } from "./dates";
-import { rateOn, type FxRate } from "./fx";
+import { historicalRateOn, type FxRate } from "./fx";
 import { LIABILITY_TYPES, type Account, type AccountType, type BalanceSnapshot } from "./model";
 import { convert, money } from "./money";
 
@@ -21,14 +21,8 @@ function convertForDate(
   rates: readonly FxRate[],
 ): number {
   if (from === to) return amount;
-  let rate = rateOn(rates, date, from, to);
-  if (rate === null) {
-    const earliest = rates
-      .filter((r) => (r.from === from && r.to === to) || (r.from === to && r.to === from))
-      .sort((a, b) => a.date.localeCompare(b.date))[0];
-    if (!earliest) throw new Error(`No exchange rate between ${from} and ${to}`);
-    rate = earliest.from === from ? earliest.rate : 1 / earliest.rate;
-  }
+  const rate = historicalRateOn(rates, date, from, to);
+  if (rate === null) throw new Error(`No exchange rate between ${from} and ${to}`);
   return convert(money(amount, from), rate, to).amount;
 }
 

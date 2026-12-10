@@ -3,7 +3,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, type ReactNode } from "react";
+import { Suspense, useEffect, type ReactNode } from "react";
 import { api, fetchSession, keys, signOut } from "@/lib/api";
 import { plural } from "@/lib/format";
 import { cx } from "./ui";
@@ -20,7 +20,6 @@ const NAV = [
 const isDemo = (email: string) => email.endsWith("@warren.test");
 
 export function AppShell({ children }: { children: ReactNode }) {
-  const pathname = usePathname();
   const router = useRouter();
   const queryClient = useQueryClient();
   const session = useQuery({ queryKey: keys.session, queryFn: fetchSession, staleTime: 60_000 });
@@ -60,22 +59,10 @@ export function AppShell({ children }: { children: ReactNode }) {
           Warren
         </Link>
         <div className="flex flex-col gap-1 max-md:order-3 max-md:min-w-0 max-md:basis-full max-md:flex-row max-md:overflow-x-auto max-md:whitespace-nowrap">
-          {NAV.map((item) => {
-            const current = item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                aria-current={current ? "page" : undefined}
-                className={cx(
-                  "rounded-control px-3 py-[11px] text-ink no-underline hover:bg-surface/60 hover:text-ink",
-                  current && "bg-surface font-semibold hover:bg-surface",
-                )}
-              >
-                {item.label}
-              </Link>
-            );
-          })}
+          {/* The current page is known only in the browser; until then no link is marked. */}
+          <Suspense fallback={<NavLinks pathname={null} />}>
+            <CurrentNavLinks />
+          </Suspense>
         </div>
         <div className="flex flex-col gap-1.5 px-3 text-[13px] text-muted max-md:ml-auto max-md:px-0 max-md:[&>span]:hidden">
           {all.length > 0 ? (
@@ -121,5 +108,34 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
       </main>
     </div>
+  );
+}
+
+function CurrentNavLinks() {
+  return <NavLinks pathname={usePathname()} />;
+}
+
+function NavLinks({ pathname }: { pathname: string | null }) {
+  return (
+    <>
+      {NAV.map((item) => {
+        const current =
+          pathname !== null &&
+          (item.href === "/" ? pathname === "/" : pathname.startsWith(item.href));
+        return (
+          <Link
+            key={item.href}
+            href={item.href}
+            aria-current={current ? "page" : undefined}
+            className={cx(
+              "rounded-control px-3 py-[11px] text-ink no-underline hover:bg-surface/60 hover:text-ink",
+              current && "bg-surface font-semibold hover:bg-surface",
+            )}
+          >
+            {item.label}
+          </Link>
+        );
+      })}
+    </>
   );
 }

@@ -9,9 +9,19 @@ import { StatementError, type ParsedStatement, type StatementRow } from "./types
  *
  * TRNAMT is already signed the way Warren stores amounts (negative when money leaves),
  * and LEDGERBAL is negative for a card that has money owing.
+ *
+ * A file is imported into one account, so a file holding statements for several
+ * accounts is refused: its rows could not be told apart once stored.
  */
 export function parseOfx(text: string): ParsedStatement {
   if (!/<OFX>/i.test(text)) throw new StatementError("This is not an OFX or QFX statement");
+
+  const statements = text.match(/<(?:STMTRS|CCSTMTRS|INVSTMTRS)>/gi)?.length ?? 0;
+  if (statements > 1) {
+    throw new StatementError(
+      "This file holds statements for more than one account. Download one account per file and import each into its own account",
+    );
+  }
 
   const blocks = [
     ...text.matchAll(/<STMTTRN>([\s\S]*?)(?=<\/STMTTRN>|<STMTTRN>|<\/BANKTRANLIST>)/gi),
@@ -19,11 +29,13 @@ export function parseOfx(text: string): ParsedStatement {
   const rows: StatementRow[] = [];
   for (const block of blocks) {
     const body = block[1] as string;
-    const line = text.slice(0, block.index).split(/\r\n|\n|\r/).length;
+    // Worked out only when a row is refused: counting for every row would re-read the
+    // file once per transaction.
+    const line = () => text.slice(0, block.index).split(/\r\n|\n|\r/).length;
     const date = ofxDate(tag(body, "DTPOSTED"));
-    if (date === null) throw new StatementError("A transaction has no readable date", line);
+    if (date === null) throw new StatementError("A transaction has no readable date", line());
     const amount = parseCents(tag(body, "TRNAMT") ?? "");
-    if (amount === null) throw new StatementError("A transaction has no readable amount", line);
+    if (amount === null) throw new StatementError("A transaction has no readable amount", line());
     const name = tag(body, "NAME") ?? "";
     const memo = tag(body, "MEMO") ?? "";
     const description = name && memo && !name.includes(memo) ? `${name} ${memo}` : name || memo;

@@ -1,7 +1,9 @@
 import { MissingRateError, type ApiErrorBody, type ApiErrorCode } from "@warren/core";
 import type { Executor } from "@warren/db";
+import { ProviderError } from "@warren/providers";
 import type { z } from "zod";
 import { getContext, type ServerContext } from "../context";
+import { BodyTooLargeError, MAX_JSON_BYTES, readLimited } from "./body";
 
 /** An error a route raises on purpose. Its message is shown to the user. */
 export class HttpError extends Error {
@@ -36,6 +38,13 @@ export interface RouteSpec<P, Q, B, O> {
   readonly body?: z.ZodType<B>;
   /** A multipart form, for file uploads. The route reads it as `body`. */
   readonly form?: (form: FormData) => B | Promise<B>;
+  /**
+   * The largest body accepted, in bytes. A larger one is refused before it is read into
+   * memory. Defaults to a size no JSON request comes near; an upload route sets its own.
+   */
+  readonly maxBodyBytes?: number;
+  /** What to answer when the body is larger than that. */
+  readonly tooLarge?: () => HttpError;
   readonly output: z.ZodType<O>;
   readonly status?: number;
   handle(input: RouteInput<P, Q, B>): Promise<O>;
@@ -81,6 +90,19 @@ function sameOrigin(request: Request): boolean {
   }
 }
 
+/** Reads the body within the route's limit, or raises the route's "too large" answer. */
+async function readBody(
+  request: Request,
+  spec: { maxBodyBytes?: number; tooLarge?: () => HttpError },
+): Promise<Uint8Array<ArrayBuffer>> {
+  try {
+    return await readLimited(request, spec.maxBodyBytes ?? MAX_JSON_BYTES);
+  } catch (error) {
+    if (!(error instanceof BodyTooLargeError)) throw error;
+    throw spec.tooLarge?.() ?? new HttpError(413, "invalid_request", "That request is too large.");
+  }
+}
+
 /**
  * Wraps a route so that every one of them, in this order: requires a session, refuses a
  * state-changing request from another site, validates what came in, runs, validates what
@@ -107,11 +129,23 @@ export function defineRoute<P = undefined, Q = undefined, B = undefined, O = unk
       );
       let body = undefined as B;
       if (spec.form) {
-        const form = await request.formData().catch(() => null);
+        const bytes = await readBody(request, spec);
+        // Parsed from the bytes already counted, never from the request's own stream.
+        const form = await new Response(bytes, {
+          headers: { "content-type": request.headers.get("content-type") ?? "" },
+        })
+          .formData()
+          .catch(() => null);
         if (!form) throw new HttpError(400, "invalid_request", "Expected a form with a file.");
         body = await spec.form(form);
       } else if (spec.body) {
-        const json: unknown = await request.json().catch(() => undefined);
+        const bytes = await readBody(request, spec);
+        let json: unknown;
+        try {
+          json = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+        } catch {
+          json = undefined;
+        }
         if (json === undefined)
           throw new HttpError(400, "invalid_request", "Expected a JSON body.");
         body = parse(spec.body, json, "request");
@@ -137,11 +171,18 @@ export function defineRoute<P = undefined, Q = undefined, B = undefined, O = unk
     } catch (error) {
       if (error instanceof HttpError)
         return fail(error.status, error.code, error.message, error.fields);
+      if (error instanceof ProviderError) {
+        // The reason is written for the user and holds nothing from the institution.
+        console.warn(
+          `[api] ${request.method} ${new URL(request.url).pathname}: provider ${error.code}`,
+        );
+        return fail(502, "provider_unavailable", error.reason);
+      }
       if (error instanceof MissingRateError) {
         return fail(
           409,
           "conflict",
-          "An exchange rate is missing. It is fetched by the worker: run pnpm worker.",
+          "An exchange rate needed to work this out has not arrived yet. Please try again later.",
         );
       }
       // Names only: an error message can quote a query and the values in it.

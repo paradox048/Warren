@@ -69,7 +69,8 @@ export interface RawHolding {
 
 export interface Provider {
   readonly id: Source;
-  beginConnect(userId: string): Promise<ConnectSession>;
+  /** Pass the stored connection to sign in again to it, not to make a new one. */
+  beginConnect(userId: string, existing?: ConnectionRef): Promise<ConnectSession>;
   completeConnect(userId: string, payload: unknown): Promise<NewConnection>;
   fetchAccounts(conn: ConnectionRef): Promise<RawAccount[]>;
   /** Incremental: what changed since the cursor, and a new cursor. */

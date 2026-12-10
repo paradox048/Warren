@@ -1,12 +1,17 @@
 import {
   createConnection,
+  disconnectConnection,
   getConnectionForSync,
+  insertAlerts,
   listAccounts,
   listAlerts,
   listAllTransactions,
   listHoldings,
   listSeries,
   listSnapshots,
+  reconnect,
+  resolveAlerts,
+  updateAccount,
   type Executor,
 } from "@warren/db";
 import { createTestUser, withRollback } from "@warren/db/testing";
@@ -17,8 +22,10 @@ import {
   type RawTransaction,
 } from "@warren/providers";
 import { describe, expect, test } from "vitest";
+import { analyse } from "./analyse";
 import { importStatement } from "./import-statement";
 import { runSync, type SyncDeps } from "./run-sync";
+import { seedDemo } from "./seed-demo";
 
 const TODAY = "2026-12-09";
 
@@ -176,6 +183,7 @@ describe("runSync", () => {
         code: "INSTITUTION_DOWN",
         reason: "The bank is not answering right now.",
         consecutiveFailures: 1,
+        recorded: true,
       });
       expect(await listAccounts(tx, userId)).toMatchObject([{ balance: 250000 }]);
       expect(await listAllTransactions(tx, userId)).toHaveLength(7);
@@ -256,6 +264,110 @@ describe("runSync", () => {
       expect((await listAlerts(tx, userId)).map((a) => a.type)).toEqual(["needs_reconnect"]);
     }));
 
+  test("a login that stays broken is one open alert, however many days it fails", () =>
+    withRollback(async (tx) => {
+      const { userId, connectionId, fake, deps } = await setUp(tx);
+      const login = new ProviderError("auth", "LOGIN_REQUIRED", "Sign in again.");
+      const reconnect = async () =>
+        (await listAlerts(tx, userId)).filter((a) => a.type === "needs_reconnect");
+
+      fake.failAlways = login;
+      for (const today of ["2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12"]) {
+        await runSync(tx, { ...deps, today }, userId, connectionId);
+      }
+      expect(await reconnect()).toHaveLength(1);
+
+      // Signed in again: the alert goes. Broken again the same day: it comes back, once.
+      fake.failAlways = null;
+      await runSync(tx, { ...deps, today: "2026-12-12" }, userId, connectionId);
+      expect(await reconnect()).toEqual([]);
+      fake.failAlways = login;
+      await runSync(tx, { ...deps, today: "2026-12-12" }, userId, connectionId);
+      await runSync(tx, { ...deps, today: "2026-12-13" }, userId, connectionId);
+      expect(await reconnect()).toHaveLength(1);
+      expect(
+        (await listAlerts(tx, userId, { includeResolved: true })).filter(
+          (a) => a.type === "needs_reconnect",
+        ),
+      ).toHaveLength(1);
+    }));
+
+  test("the retries of one job count as one failure", () =>
+    withRollback(async (tx) => {
+      const { userId, connectionId, fake, deps } = await setUp(tx);
+      fake.failAlways = new ProviderError(
+        "temporary",
+        "INSTITUTION_DOWN",
+        "The bank is not answering right now.",
+      );
+      const failing = async () =>
+        (await listAlerts(tx, userId)).filter((a) => a.type === "connection_failing");
+
+      // One job: three attempts the queue will retry, then the last.
+      const job = async () => {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          expect(
+            await runSync(tx, { ...deps, willRetry: true }, userId, connectionId),
+          ).toMatchObject({ status: "failed", kind: "temporary", recorded: false });
+        }
+        return runSync(tx, { ...deps, willRetry: false }, userId, connectionId);
+      };
+
+      expect(await job()).toMatchObject({ recorded: true, consecutiveFailures: 1 });
+      expect(await getConnectionForSync(tx, userId, connectionId)).toMatchObject({
+        status: "degraded",
+        consecutiveFailures: 1,
+        lastErrorCode: "INSTITUTION_DOWN",
+      });
+      expect(await failing()).toEqual([]);
+
+      expect(await job()).toMatchObject({ consecutiveFailures: 2 });
+      expect(await failing()).toEqual([]);
+      expect(await job()).toMatchObject({ consecutiveFailures: 3 });
+      expect(await failing()).toHaveLength(1);
+
+      // A login failure is never retried, so it is recorded on any attempt.
+      fake.failAlways = new ProviderError("auth", "LOGIN_REQUIRED", "Sign in again.");
+      expect(await runSync(tx, { ...deps, willRetry: true }, userId, connectionId)).toMatchObject({
+        kind: "auth",
+        recorded: true,
+        consecutiveFailures: 4,
+      });
+    }));
+
+  test("a sync that finishes after the user disconnected changes nothing", () =>
+    withRollback(async (tx) => {
+      // The user disconnects while the provider is answering.
+      let disconnect = () => Promise.resolve(false);
+      class SlowProvider extends FakeProvider {
+        override async fetchAccounts() {
+          await disconnect();
+          return super.fetchAccounts();
+        }
+      }
+      const { userId, connectionId, fake, deps } = await setUp(tx, new SlowProvider());
+      disconnect = () => disconnectConnection(tx, userId, connectionId);
+      fake.page(null, { added: history, removed: [], cursor: "c1", hasMore: false });
+
+      expect(await runSync(tx, deps, userId, connectionId)).toEqual({ status: "disconnected" });
+      expect(await listAccounts(tx, userId)).toEqual([]);
+      expect(await listAllTransactions(tx, userId)).toEqual([]);
+      expect(await getConnectionForSync(tx, userId, connectionId)).toMatchObject({
+        status: "disconnected",
+        cursor: null,
+      });
+
+      // The same when the fetch fails: no failure is recorded and no alert is raised.
+      await reconnect(tx, userId, connectionId, "sealed");
+      fake.failNext = new ProviderError("auth", "LOGIN_REQUIRED", "Sign in again.");
+      expect(await runSync(tx, deps, userId, connectionId)).toEqual({ status: "disconnected" });
+      expect(await getConnectionForSync(tx, userId, connectionId)).toMatchObject({
+        status: "disconnected",
+        consecutiveFailures: 0,
+      });
+      expect(await listAlerts(tx, userId)).toEqual([]);
+    }));
+
   test("an unexpected error is recorded with a fixed sentence, never its own message", () =>
     withRollback(async (tx) => {
       const { userId, connectionId, fake, deps } = await setUp(tx);
@@ -324,6 +436,74 @@ const STATEMENT = [
   "2026-11-27,PAYROLL DEPOSIT NORTHWIND,,2400.00",
 ].join("\n");
 const statement = () => parseStatement(new TextEncoder().encode(STATEMENT));
+
+describe("alerts for a condition that comes back", () => {
+  test("an alert that was resolved is raised again as new; an open one is not repeated", () =>
+    withRollback(async (tx) => {
+      const userId = await createTestUser(tx);
+      const alert = {
+        type: "shortfall" as const,
+        dedupeKey: "shortfall|2026-12-18",
+        message: "You may run short before your pay.",
+      };
+      expect(await insertAlerts(tx, userId, [alert, alert])).toBe(1);
+      expect(await insertAlerts(tx, userId, [alert])).toBe(0);
+      const [first] = await listAlerts(tx, userId);
+
+      expect(await resolveAlerts(tx, userId, "shortfall|")).toBe(1);
+      expect(await listAlerts(tx, userId)).toEqual([]);
+
+      const back = { ...alert, message: "Short again." };
+      expect(await insertAlerts(tx, userId, [back, back])).toBe(1);
+      const open = await listAlerts(tx, userId);
+      expect(open).toHaveLength(1);
+      expect(open[0]).toMatchObject({
+        dedupeKey: alert.dedupeKey,
+        message: "Short again.",
+        readAt: null,
+        resolvedAt: null,
+      });
+      // The same row, opened again: history holds one alert for the event, not two.
+      expect(open[0]?.id).toBe(first?.id);
+      expect(await insertAlerts(tx, userId, [alert])).toBe(0);
+      expect(await listAlerts(tx, userId, { includeResolved: true })).toHaveLength(1);
+    }));
+
+  test("a shortfall that clears and returns before the same pay alerts again", () =>
+    withRollback(async (tx) => {
+      const userId = await createTestUser(tx);
+      await seedDemo(tx, userId, TODAY);
+      const chequing = (await listAccounts(tx, userId)).find(
+        (a) => a.type === "chequing" && a.isSpending,
+      );
+      const full = chequing?.balance as number;
+      const setBalance = async (balance: number) => {
+        await updateAccount(tx, userId, chequing?.id as string, { balance });
+        return analyse(tx, userId, TODAY);
+      };
+      const shortfalls = async () =>
+        (await listAlerts(tx, userId)).filter((a) => a.type === "shortfall");
+      expect(await shortfalls()).toEqual([]);
+
+      // Short before Friday's pay.
+      expect((await setBalance(-500000)).alertsRaised).toBe(1);
+      const [first] = await shortfalls();
+      expect(first).toBeDefined();
+      // Still short on the next look: the open alert is not repeated.
+      expect((await setBalance(-500000)).alertsRaised).toBe(0);
+      expect(await shortfalls()).toHaveLength(1);
+
+      // A deposit clears it.
+      await setBalance(full);
+      expect(await shortfalls()).toEqual([]);
+
+      // A large charge: short again before the same pay, so the user is told again.
+      expect((await setBalance(-500000)).alertsRaised).toBe(1);
+      const again = await shortfalls();
+      expect(again).toHaveLength(1);
+      expect(again[0]).toMatchObject({ dedupeKey: first?.dedupeKey, resolvedAt: null });
+    }));
+});
 
 describe("sync and import of the same period", () => {
   test("sync, then importing the statement for the same period, adds nothing", () =>

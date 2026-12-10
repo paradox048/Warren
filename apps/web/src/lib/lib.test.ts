@@ -1,17 +1,21 @@
 import { describe, expect, test } from "vitest";
-import { buildChart } from "./chart";
+import { axisTicks, buildChart } from "./chart";
 import {
+  balanceLabel,
+  beforeHorizonNote,
   dayCell,
   fullDate,
   headlineText,
   list,
   money,
+  moneyIn,
   moneyRound,
   onDay,
   plural,
   relativeDay,
   shortDate,
   spareUntil,
+  sumByCurrency,
 } from "./format";
 
 const TODAY = "2026-12-09";
@@ -214,5 +218,74 @@ describe("the 30-day chart", () => {
     });
     expect(chart.line).toMatch(/^M0,\d+(\.\d+)? H1000$/);
     expect(chart.flows).toEqual([]);
+  });
+});
+
+describe("amounts in another currency", () => {
+  test("are labelled, and Canadian dollars are not", () => {
+    expect(moneyIn(2000, "CAD")).toBe("$20.00");
+    expect(moneyIn(2000, "USD")).toBe("$20.00 USD");
+    expect(moneyIn(-2000, "USD", { plus: true })).toBe("−$20.00 USD");
+  });
+  test("are added up one currency at a time, Canadian dollars first", () => {
+    expect(
+      sumByCurrency([
+        { currency: "USD", amount: 2000 },
+        { currency: "CAD", amount: 2099 },
+        { currency: "EUR", amount: 500 },
+        { currency: "USD", amount: 100 },
+      ]),
+    ).toEqual([
+      { currency: "CAD", amount: 2099 },
+      { currency: "EUR", amount: 500 },
+      { currency: "USD", amount: 2100 },
+    ]);
+    expect(sumByCurrency([])).toEqual([]);
+  });
+});
+
+describe("an account's balance", () => {
+  test("keeps its minus when a chequing or savings account is overdrawn", () => {
+    expect(balanceLabel(-20000, "CAD", "cash")).toEqual({
+      amount: "−$200.00",
+      note: "overdrawn",
+    });
+    expect(balanceLabel(20000, "CAD", "cash")).toEqual({ amount: "$200.00", note: null });
+    expect(balanceLabel(-20000, "USD", "other")).toEqual({
+      amount: "−$200.00 USD",
+      note: null,
+    });
+  });
+  test("a debt is owed, and a card in credit is not", () => {
+    expect(balanceLabel(-50000, "CAD", "liability")).toEqual({ amount: "$500.00", note: "owed" });
+    expect(balanceLabel(0, "CAD", "liability")).toEqual({ amount: "$0.00", note: "owed" });
+    expect(balanceLabel(5000, "CAD", "liability")).toEqual({
+      amount: "$50.00",
+      note: "in credit",
+    });
+  });
+});
+
+test("a charge is 'before your pay' only when the horizon is a payday", () => {
+  expect(beforeHorizonNote("2026-12-11", "payday")).toBe(", before your pay");
+  expect(beforeHorizonNote("2027-01-01", "month_end")).toBe(", before the end of December");
+  expect(beforeHorizonNote("2026-12-10", "payday_due")).toBe("");
+});
+
+describe("the net worth date axis", () => {
+  test("never marks the same point twice", () => {
+    for (let points = 0; points <= 40; points += 1) {
+      const ticks = axisTicks(points);
+      expect(new Set(ticks).size).toBe(ticks.length);
+      expect(ticks).toEqual([...ticks].sort((a, b) => a - b));
+    }
+  });
+  test("shows only the first day and today until there are five points", () => {
+    expect(axisTicks(0)).toEqual([]);
+    expect(axisTicks(1)).toEqual([]);
+    expect(axisTicks(2)).toEqual([0, 1]);
+    expect(axisTicks(4)).toEqual([0, 3]);
+    expect(axisTicks(5)).toEqual([0, 1, 2, 3, 4]);
+    expect(axisTicks(31)).toEqual([0, 8, 15, 23, 30]);
   });
 });

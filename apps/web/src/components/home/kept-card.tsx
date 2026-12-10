@@ -1,15 +1,20 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ApiError } from "@warren/core";
 import { api, errorMessage, keys } from "@/lib/api";
 import { money, moneyRound, shortDate } from "@/lib/format";
 import { Button, Card, cx, H2 } from "../ui";
+
+const isGone = (error: unknown) => error instanceof ApiError && error.status === 404;
 
 /** What the last pay period ended up with, the five before it, and "set aside" (spec 14.4, 14.5). */
 export function KeptCard() {
   const queryClient = useQueryClient();
   const kept = useQuery({ queryKey: keys.kept, queryFn: api.kept.get });
   const setAsides = useQuery({ queryKey: keys.setAsides, queryFn: api.setAsides.list });
+  // Run whether the change worked or not: a request can take effect on the server and
+  // still fail here, and the figures must show what the server now holds.
   const refresh = () =>
     Promise.all([
       queryClient.invalidateQueries({ queryKey: keys.setAsides }),
@@ -17,13 +22,18 @@ export function KeptCard() {
     ]);
   const setAside = useMutation({
     mutationFn: (amount: number) => api.setAsides.create({ amount }),
-    onSuccess: refresh,
+    onSettled: refresh,
   });
   const undo = useMutation({
     mutationFn: async (ids: string[]) => {
-      for (const id of ids) await api.setAsides.release(id);
+      // Every one is tried, so one failure does not strand the rest.
+      const results = await Promise.allSettled(ids.map((id) => api.setAsides.release(id)));
+      for (const result of results) {
+        // "Not found" means it was already released, which is what was asked for.
+        if (result.status === "rejected" && !isGone(result.reason)) throw result.reason;
+      }
     },
-    onSuccess: refresh,
+    onSettled: refresh,
   });
 
   const periods = kept.data?.periods ?? [];

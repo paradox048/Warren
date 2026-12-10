@@ -4,7 +4,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Button, Card, cx, Failed, Loading, PageTitle } from "@/components/ui";
 import { api, errorMessage, keys } from "@/lib/api";
-import { fullDate, money } from "@/lib/format";
+import { fullDate, moneyIn } from "@/lib/format";
 
 const field = "min-h-11 rounded-control border border-edge bg-surface px-3 text-ink";
 
@@ -104,8 +104,7 @@ export default function TransactionsPage() {
                       </span>
                     </span>
                     <span className={cx("font-semibold", t.amount > 0 && "text-income")}>
-                      {money(t.amount, { plus: true })}
-                      {t.currency !== "CAD" ? ` ${t.currency}` : ""}
+                      {moneyIn(t.amount, t.currency, { plus: true })}
                     </span>
                   </li>
                 ))}

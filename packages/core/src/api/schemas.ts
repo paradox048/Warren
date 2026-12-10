@@ -82,7 +82,11 @@ export const importResponseSchema = z.object({
 
 // --- Connections ---------------------------------------------------------------------
 
-export const connectionsResponseSchema = z.object({ connections: z.array(connectionSchema) });
+export const connectionsResponseSchema = z.object({
+  connections: z.array(connectionSchema),
+  /** The kinds of institution this installation can connect to: those with keys set. */
+  available: z.array(sourceSchema),
+});
 
 export const beginConnectRequestSchema = z.object({
   provider: sourceSchema,
@@ -114,7 +118,15 @@ export const transactionsQuerySchema = z.object({
   to: isoDateSchema.optional(),
   q: z.string().trim().min(1).max(100).optional(),
   limit: z.coerce.number().int().min(1).max(200).optional(),
-  cursor: z.string().max(100).optional(),
+  /** A previous page's `nextCursor`: the last row's date and id, `2026-11-05_<id>`. */
+  cursor: z
+    .string()
+    .max(100)
+    .refine((value) => {
+      const match = /^(\d{4}-\d{2}-\d{2})_.+$/s.exec(value);
+      return match !== null && isoDateSchema.safeParse(match[1]).success;
+    }, "Expected the nextCursor of an earlier page")
+    .optional(),
 });
 export const transactionsResponseSchema = z.object({
   items: z.array(transactionSchema),

@@ -1,0 +1,295 @@
+import { createConnection, decryptToken, getConnectionForSync, listConnections } from "@warren/db";
+import { FakeProvider, ProviderError, type ConnectionRef, type Provider } from "@warren/providers";
+import { afterEach, describe, expect, test } from "vitest";
+import * as connectionRoute from "@/app/api/v1/connections/[id]/route";
+import * as beginRoute from "@/app/api/v1/connections/begin/route";
+import * as completeRoute from "@/app/api/v1/connections/complete/route";
+import * as connectionsRoute from "@/app/api/v1/connections/route";
+import { setProvidersForTests } from "../providers";
+import { apiTest } from "../testing/api";
+import { webhookRoute } from "./webhook";
+
+const KEY = Buffer.alloc(32, 7);
+
+/** A bank adapter that records what it was asked and answers from a script. */
+function scripted(
+  overrides: Partial<Provider> & { remove?: (ref: ConnectionRef) => Promise<void> } = {},
+) {
+  const seen: {
+    begin: (ConnectionRef | undefined)[];
+    complete: unknown[];
+    removed: ConnectionRef[];
+  } = {
+    begin: [],
+    complete: [],
+    removed: [],
+  };
+  const base = new FakeProvider("plaid");
+  const provider = {
+    id: "plaid" as const,
+    beginConnect: (_userId: string, existing?: ConnectionRef) => {
+      seen.begin.push(existing);
+      return Promise.resolve({ kind: "link_token" as const, value: "link-test" });
+    },
+    completeConnect: (_userId: string, payload: unknown) => {
+      seen.complete.push(payload);
+      return Promise.resolve({
+        institution: "Maple Bank",
+        providerItemId: "item-1",
+        accessToken: "access-test-1",
+      });
+    },
+    fetchAccounts: base.fetchAccounts.bind(base),
+    fetchActivity: base.fetchActivity.bind(base),
+    remove: (ref: ConnectionRef) => {
+      seen.removed.push(ref);
+      return Promise.resolve();
+    },
+    ...overrides,
+  };
+  setProvidersForTests({ plaid: provider, snaptrade: null });
+  return seen;
+}
+
+afterEach(() => setProvidersForTests({ plaid: null, snaptrade: null }));
+
+describe("connecting an institution", () => {
+  test(
+    "the list says which kinds can be connected here",
+    apiTest(async (t) => {
+      expect((await t.call(connectionsRoute.GET, "GET", "/connections")).body.available).toEqual(
+        [],
+      );
+      scripted();
+      expect((await t.call(connectionsRoute.GET, "GET", "/connections")).body.available).toEqual([
+        "plaid",
+      ]);
+    }),
+  );
+
+  test(
+    "a new connection: the token is sealed, never returned, and a sync is queued",
+    apiTest(async (t) => {
+      const seen = scripted();
+      const begin = await t.call(beginRoute.POST, "POST", "/connections/begin", {
+        json: { provider: "plaid" },
+      });
+      expect(begin).toEqual({
+        status: 200,
+        body: { session: { kind: "link_token", value: "link-test" } },
+      });
+      expect(seen.begin).toEqual([undefined]);
+
+      const done = await t.call(completeRoute.POST, "POST", "/connections/complete", {
+        json: {
+          provider: "plaid",
+          payload: { publicToken: "public-test", institution: "Maple Bank" },
+        },
+      });
+      expect(done.status).toBe(201);
+      expect(done.body.connection).toMatchObject({
+        provider: "plaid",
+        institution: "Maple Bank",
+        status: "healthy",
+      });
+      expect(JSON.stringify(done.body)).not.toContain("access-test-1");
+
+      const id = done.body.connection.id as string;
+      const stored = await getConnectionForSync(t.db, t.alice, id);
+      expect(stored?.providerItemId).toBe("item-1");
+      expect(stored?.accessTokenEnc).not.toContain("access-test-1");
+      expect(decryptToken(stored?.accessTokenEnc as string, KEY)).toBe("access-test-1");
+      expect(t.queued).toEqual([{ userId: t.alice, connectionId: id }]);
+    }),
+  );
+
+  test(
+    "a sign-in that hands back nothing does not create a connection",
+    apiTest(async (t) => {
+      scripted({
+        completeConnect: () =>
+          Promise.resolve({ institution: "", providerItemId: null, accessToken: null }),
+      });
+      const done = await t.call(completeRoute.POST, "POST", "/connections/complete", {
+        json: { provider: "plaid", payload: {} },
+      });
+      expect(done).toMatchObject({ status: 400, body: { error: { code: "invalid_request" } } });
+      expect(await listConnections(t.db, t.alice)).toEqual([]);
+    }),
+  );
+
+  test(
+    "signing in again hands the adapter the saved token and repairs the same connection",
+    apiTest(async (t) => {
+      const seen = scripted({
+        completeConnect: () =>
+          Promise.resolve({ institution: "", providerItemId: null, accessToken: null }),
+      });
+      const { encryptToken } = await import("@warren/db");
+      const connection = await createConnection(t.db, t.alice, {
+        provider: "plaid",
+        institution: "Maple Bank",
+        providerItemId: "item-1",
+        accessTokenEnc: encryptToken("access-old", KEY),
+      });
+      await t.call(beginRoute.POST, "POST", "/connections/begin", {
+        json: { provider: "plaid", connectionId: connection.id },
+      });
+      expect(seen.begin).toEqual([
+        { connectionId: connection.id, providerItemId: "item-1", accessToken: "access-old" },
+      ]);
+
+      const done = await t.call(completeRoute.POST, "POST", "/connections/complete", {
+        json: { provider: "plaid", connectionId: connection.id, payload: {} },
+      });
+      expect(done.status).toBe(201);
+      expect(await listConnections(t.db, t.alice)).toHaveLength(1);
+      // The saved token is untouched and a sync is queued to prove the sign-in works.
+      expect(
+        decryptToken(
+          (await getConnectionForSync(t.db, t.alice, connection.id))?.accessTokenEnc as string,
+          KEY,
+        ),
+      ).toBe("access-old");
+      expect(t.queued).toEqual([{ userId: t.alice, connectionId: connection.id }]);
+    }),
+  );
+
+  test(
+    "nobody can sign in to, or finish, someone else's connection",
+    apiTest(async (t) => {
+      const seen = scripted();
+      const theirs = await createConnection(t.db, t.mallory, {
+        provider: "plaid",
+        institution: "Other",
+        accessTokenEnc: null,
+      });
+      for (const [route, path] of [
+        [beginRoute.POST, "/connections/begin"],
+        [completeRoute.POST, "/connections/complete"],
+      ] as const) {
+        const response = await t.call(route, "POST", path, {
+          json: { provider: "plaid", connectionId: theirs.id, payload: {} },
+        });
+        expect(response.status).toBe(404);
+      }
+      expect(seen.begin).toEqual([]);
+      expect(seen.complete).toEqual([]);
+    }),
+  );
+
+  test(
+    "an adapter's failure reaches the user as its plain reason",
+    apiTest(async (t) => {
+      scripted({
+        beginConnect: () =>
+          Promise.reject(
+            new ProviderError(
+              "temporary",
+              "INSTITUTION_DOWN",
+              "Your bank is not answering right now. Warren will try again.",
+            ),
+          ),
+      });
+      const begin = await t.call(beginRoute.POST, "POST", "/connections/begin", {
+        json: { provider: "plaid" },
+      });
+      expect(begin.status).toBeGreaterThanOrEqual(400);
+      expect(begin.body.error.message).toBe(
+        "Your bank is not answering right now. Warren will try again.",
+      );
+    }),
+  );
+
+  test(
+    "disconnecting tells the institution, and still disconnects when it cannot be reached",
+    apiTest(async (t) => {
+      const { encryptToken } = await import("@warren/db");
+      const make = (item: string) =>
+        createConnection(t.db, t.alice, {
+          provider: "plaid",
+          institution: "Maple Bank",
+          providerItemId: item,
+          accessTokenEnc: encryptToken("access-old", KEY),
+        });
+
+      const seen = scripted();
+      const first = await make("item-1");
+      expect(
+        (
+          await t.call(connectionRoute.DELETE, "DELETE", `/connections/${first.id}`, {
+            params: { id: first.id },
+          })
+        ).status,
+      ).toBe(200);
+      expect(seen.removed).toMatchObject([{ accessToken: "access-old", providerItemId: "item-1" }]);
+      expect(await getConnectionForSync(t.db, t.alice, first.id)).toMatchObject({
+        status: "disconnected",
+        accessTokenEnc: null,
+      });
+
+      scripted({ remove: () => Promise.reject(new Error("unreachable")) });
+      const second = await make("item-2");
+      expect(
+        (
+          await t.call(connectionRoute.DELETE, "DELETE", `/connections/${second.id}`, {
+            params: { id: second.id },
+          })
+        ).status,
+      ).toBe(200);
+      expect(await getConnectionForSync(t.db, t.alice, second.id)).toMatchObject({
+        status: "disconnected",
+        accessTokenEnc: null,
+      });
+    }),
+  );
+});
+
+describe("webhooks", () => {
+  const post = (body: string) =>
+    new Request("http://warren.test/api/v1/webhooks/plaid", { method: "POST", body });
+  const spec = (genuine: boolean) => ({
+    provider: "plaid" as const,
+    verify: () => Promise.resolve(genuine),
+    connectionOf: (raw: string) => (JSON.parse(raw) as { item_id?: string }).item_id ?? null,
+  });
+
+  test(
+    "a verified webhook queues a sync for the connection it names, and nothing else",
+    apiTest(async (t) => {
+      const connection = await createConnection(t.db, t.alice, {
+        provider: "plaid",
+        institution: "Maple Bank",
+        providerItemId: "item-1",
+        accessTokenEnc: "sealed",
+      });
+      const route = webhookRoute(spec(true));
+      expect((await route(post(JSON.stringify({ item_id: "item-1" })))).status).toBe(200);
+      expect(t.queued).toEqual([{ userId: t.alice, connectionId: connection.id }]);
+      // An item Warren does not know is acknowledged and ignored.
+      expect((await route(post(JSON.stringify({ item_id: "item-unknown" })))).status).toBe(200);
+      expect((await route(post("{}"))).status).toBe(200);
+      expect(t.queued).toHaveLength(1);
+    }),
+  );
+
+  test(
+    "an unverified webhook is refused and starts nothing",
+    apiTest(async (t) => {
+      await createConnection(t.db, t.alice, {
+        provider: "plaid",
+        institution: "Maple Bank",
+        providerItemId: "item-1",
+        accessTokenEnc: "sealed",
+      });
+      for (const route of [
+        webhookRoute(spec(false)),
+        webhookRoute(null),
+        webhookRoute({ ...spec(true), verify: () => Promise.reject(new Error("boom")) }),
+      ]) {
+        expect((await route(post(JSON.stringify({ item_id: "item-1" })))).status).toBe(401);
+      }
+      expect(t.queued).toEqual([]);
+    }),
+  );
+});

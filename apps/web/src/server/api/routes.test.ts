@@ -6,7 +6,9 @@ import {
   listAllTransactions,
   listSeries,
   recordSyncFailure,
+  saveRates,
 } from "@warren/db";
+import { MAX_STATEMENT_BYTES } from "@warren/providers";
 import { readdirSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -32,6 +34,8 @@ import * as recurringRoute from "@/app/api/v1/recurring/route";
 import * as setAsideRoute from "@/app/api/v1/set-asides/[id]/route";
 import * as setAsidesRoute from "@/app/api/v1/set-asides/route";
 import * as transactionsRoute from "@/app/api/v1/transactions/route";
+import * as plaidWebhook from "@/app/api/v1/webhooks/plaid/route";
+import * as snaptradeWebhook from "@/app/api/v1/webhooks/snaptrade/route";
 import { apiTest, TODAY } from "../testing/api";
 
 const demo = { demo: true };
@@ -117,7 +121,137 @@ describe("every route", () => {
   );
 });
 
+describe("request bodies are limited before they are held in memory", () => {
+  /** A body that counts how much of it was asked for, and never ends on its own. */
+  const endless = (chunkBytes: number) => {
+    const seen = { chunks: 0 };
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        seen.chunks++;
+        controller.enqueue(new Uint8Array(chunkBytes).fill(97));
+      },
+    });
+    return { seen, stream };
+  };
+  const send = (path: string, headers: Record<string, string>, body: ReadableStream<Uint8Array>) =>
+    new Request(`http://warren.test/api/v1${path}`, {
+      method: "POST",
+      headers: { host: "warren.test", ...headers },
+      body,
+      duplex: "half",
+    } as RequestInit);
+  const context = { params: Promise.resolve({ id: "00000000-0000-0000-0000-000000000000" }) };
+  const multipart = { "content-type": "multipart/form-data; boundary=x" };
+
+  test(
+    "an upload that declares itself too large is refused without being read",
+    apiTest(async () => {
+      const { seen, stream } = endless(1024);
+      const response = await importRoute.POST(
+        send(
+          "/accounts/x/import",
+          { ...multipart, "content-length": String(MAX_STATEMENT_BYTES + 1024 * 1024) },
+          stream,
+        ),
+        context,
+      );
+      expect(response.status).toBe(413);
+      expect(await response.json()).toEqual({
+        error: { code: "unreadable_file", message: "The file is larger than 5 MB." },
+      });
+      // At most the one chunk a stream prepares ahead of any reader.
+      expect(seen.chunks).toBeLessThanOrEqual(1);
+    }),
+  );
+
+  test(
+    "an upload with no declared length stops being read at the limit",
+    apiTest(async () => {
+      const megabyte = 1024 * 1024;
+      const { seen, stream } = endless(megabyte);
+      const response = await importRoute.POST(
+        send("/accounts/x/import", multipart, stream),
+        context,
+      );
+      expect(response.status).toBe(413);
+      expect(seen.chunks * megabyte).toBeLessThanOrEqual(MAX_STATEMENT_BYTES + 3 * megabyte);
+    }),
+  );
+
+  test(
+    "a JSON body far larger than any real one is refused",
+    apiTest(async (t) => {
+      const response = await t.call(accountsRoute.POST, "POST", "/accounts", {
+        json: { name: "x".repeat(200_000), type: "asset", currency: "CAD", balance: 0 },
+      });
+      expect(response).toMatchObject({ status: 413, body: { error: { code: "invalid_request" } } });
+      expect(await listAccounts(t.db, t.alice)).toEqual([]);
+
+      const { seen, stream } = endless(64 * 1024);
+      const unbounded = await accountsRoute.POST(
+        send("/accounts", { "content-type": "application/json" }, stream),
+        context,
+      );
+      expect(unbounded.status).toBe(413);
+      expect(seen.chunks).toBeLessThanOrEqual(4);
+    }),
+  );
+
+  test("a webhook, which anyone can call, reads only a small body", async () => {
+    for (const route of [plaidWebhook, snaptradeWebhook]) {
+      const declared = endless(1024);
+      const first = await route.POST(
+        send("/webhooks/x", { "content-length": String(50 * 1024 * 1024) }, declared.stream),
+      );
+      expect(first.status).toBe(413);
+      expect(apiErrorSchema.parse(await first.json()).error.code).toBe("invalid_request");
+      expect(declared.seen.chunks).toBeLessThanOrEqual(1);
+
+      const megabyte = 1024 * 1024;
+      const undeclared = endless(megabyte);
+      const second = await route.POST(send("/webhooks/x", {}, undeclared.stream));
+      expect(second.status).toBe(413);
+      expect(undeclared.seen.chunks).toBeLessThanOrEqual(3);
+
+      // A small one is read and, with no verifier yet, refused as unverified.
+      const small = await route.POST(
+        new Request("http://warren.test/api/v1/webhooks/x", { method: "POST", body: "{}" }),
+      );
+      expect(small.status).toBe(401);
+    }
+  });
+});
+
 describe("accounts", () => {
+  test(
+    "an account in a currency Warren has no rate for is refused",
+    apiTest(async (t) => {
+      const create = (currency: string) =>
+        t.call(accountsRoute.POST, "POST", "/accounts", {
+          json: { name: "Travel", type: "chequing", currency, balance: 10000 },
+        });
+      for (const currency of ["EUR", "USD"]) {
+        const refused = await create(currency);
+        expect(refused).toMatchObject({
+          status: 400,
+          body: { error: { code: "invalid_request" } },
+        });
+        expect(refused.body.error.message).toContain(`cannot convert ${currency}`);
+        expect(refused.body.error.fields).toHaveProperty("currency");
+      }
+      expect(await listAccounts(t.db, t.alice)).toEqual([]);
+
+      // Home works: nothing was stored that it cannot convert.
+      expect((await t.call(cashFlowRoute.GET, "GET", "/cash-flow")).status).toBe(200);
+
+      expect((await create("CAD")).status).toBe(201);
+      await saveRates(t.db, [{ date: "2026-12-08", from: "USD", to: "CAD", rate: 1.4 }]);
+      expect((await create("USD")).status).toBe(201);
+      expect((await create("EUR")).status).toBe(400);
+      expect((await t.call(netWorthRoute.GET, "GET", "/net-worth")).status).toBe(200);
+    }),
+  );
+
   test(
     "create, list and update a manual account",
     apiTest(async (t) => {
@@ -301,6 +435,51 @@ describe("statement import", () => {
         form: upload("2026-11-01,COFFEE,4.25,\n", { balance: "100" }),
       });
       expect(half).toMatchObject({ status: 400, body: { error: { code: "invalid_request" } } });
+    }),
+  );
+
+  test(
+    "a blank balance field means no balance was given, never zero",
+    apiTest(async (t) => {
+      const created = await t.call(accountsRoute.POST, "POST", "/accounts", {
+        json: { name: "Chequing", type: "chequing", currency: "CAD", balance: 250000 },
+      });
+      const id = created.body.account.id as string;
+      const send = (text: string, extra: Record<string, string>) =>
+        t.call(importRoute.POST, "POST", `/accounts/${id}/import`, {
+          params: { id },
+          form: upload(text, extra),
+        });
+
+      // A client that always sends both fields, with the balance left empty.
+      for (const [index, balance] of ["", "   "].entries()) {
+        const blank = await send(`2026-11-0${index + 1},COFFEE,4.25,\n`, {
+          balance,
+          balanceAsOf: TODAY,
+        });
+        expect(blank).toMatchObject({ status: 200, body: { added: 1 } });
+        expect((await listAccounts(t.db, t.alice))[0]).toMatchObject({
+          balance: 250000,
+          balanceAsOf: TODAY,
+        });
+      }
+
+      // The balance is whole cents: anything else is refused, not rounded or read as zero.
+      for (const balance of ["12.50", "1e3", "abc", "0x10"]) {
+        const bad = await send("2026-11-05,BOOKS,30.00,\n", { balance, balanceAsOf: TODAY });
+        expect(bad).toMatchObject({ status: 400, body: { error: { code: "invalid_request" } } });
+      }
+      const future = await send("2026-11-05,BOOKS,30.00,\n", {
+        balance: "100",
+        balanceAsOf: "2026-12-10",
+      });
+      expect(future).toMatchObject({ status: 400, body: { error: { code: "invalid_request" } } });
+      expect(await listAllTransactions(t.db, t.alice)).toHaveLength(2);
+
+      // A real zero is still a balance.
+      const zero = await send("2026-11-05,BOOKS,30.00,\n", { balance: "0", balanceAsOf: TODAY });
+      expect(zero.status).toBe(200);
+      expect((await listAccounts(t.db, t.alice))[0]).toMatchObject({ balance: 0 });
     }),
   );
 

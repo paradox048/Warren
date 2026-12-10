@@ -1,5 +1,6 @@
 import { beginConnectRequestSchema, beginConnectResponseSchema } from "@warren/core";
-import { getConnectionForSync } from "@warren/db";
+import { decryptToken, getConnectionForSync } from "@warren/db";
+import type { ConnectionRef } from "@warren/providers";
 import { connectableProvider } from "@/server/api/connect";
 import { defineRoute, notFound } from "@/server/api/handler";
 
@@ -7,11 +8,21 @@ import { defineRoute, notFound } from "@/server/api/handler";
 export const POST = defineRoute({
   body: beginConnectRequestSchema,
   output: beginConnectResponseSchema,
-  handle: async ({ db, userId, body }) => {
+  handle: async ({ db, userId, body, server }) => {
     const provider = connectableProvider(body.provider);
-    if (body.connectionId && !(await getConnectionForSync(db, userId, body.connectionId))) {
-      throw notFound("That connection");
+    let existing: ConnectionRef | undefined;
+    if (body.connectionId) {
+      const connection = await getConnectionForSync(db, userId, body.connectionId);
+      if (!connection || connection.provider !== body.provider) throw notFound("That connection");
+      existing = {
+        connectionId: connection.id,
+        providerItemId: connection.providerItemId,
+        accessToken:
+          connection.accessTokenEnc === null
+            ? null
+            : decryptToken(connection.accessTokenEnc, server.tokenKey()),
+      };
     }
-    return { session: await provider.beginConnect(userId) };
+    return { session: await provider.beginConnect(userId, existing) };
   },
 });

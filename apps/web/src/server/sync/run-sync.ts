@@ -31,6 +31,12 @@ export interface SyncDeps {
   /** Turns the stored token back into the provider's token. */
   readonly decrypt: (encrypted: string) => string;
   readonly today: IsoDate;
+  /**
+   * Set when the queue will run this same job again if it fails. A temporary failure is
+   * then reported but not recorded, so the retries of one job count as one failure
+   * towards "failed three times in a row": only the last attempt is recorded.
+   */
+  readonly willRetry?: boolean;
 }
 
 export type SyncOutcome =
@@ -48,10 +54,17 @@ export type SyncOutcome =
       readonly code: string;
       readonly reason: string;
       readonly consecutiveFailures: number;
+      /** False when the failure was left unrecorded because the job will be retried. */
+      readonly recorded: boolean;
     }
   | { readonly status: "not_found" | "disconnected" };
 
 const failingKey = (connectionId: string) => `connection_failing:${connectionId}:`;
+/**
+ * One per connection, with no day in it: a login that stays broken is one open alert
+ * however many daily runs fail on it. A success resolves it, and a later failure opens
+ * it again.
+ */
 const reconnectKey = (connectionId: string) => `needs_reconnect:${connectionId}:`;
 
 /**
@@ -83,10 +96,33 @@ export async function runSync(
     };
     fetched = await fetchAll(deps.provider, ref, connection.cursor);
   } catch (error) {
-    return recordFailure(db, deps, userId, connectionId, error);
+    return recordFailure(db, deps, userId, connectionId, error, connection.consecutiveFailures);
   }
 
-  const counts = await db.transaction(async (tx) => {
+  const counts = await db
+    .transaction(async (tx) => writeFetched(tx, deps, userId, connectionId, fetched))
+    .catch((error: unknown) => {
+      if (error instanceof DisconnectedMeanwhile) return null;
+      throw error;
+    });
+  // The user disconnected while the provider was answering: nothing fetched is kept.
+  if (counts === null) return { status: "disconnected" };
+
+  const analysis = await analyse(db, userId, deps.today);
+  return { status: "ok", ...counts, analysis };
+}
+
+/** Thrown inside the write transaction to roll it back. Never leaves this file. */
+class DisconnectedMeanwhile extends Error {}
+
+async function writeFetched(
+  tx: Executor,
+  deps: SyncDeps,
+  userId: string,
+  connectionId: string,
+  fetched: Fetched,
+): Promise<{ added: number; updated: number; skipped: number; removed: number }> {
+  {
     const accountIdByProviderId = new Map<string, string>();
     for (const raw of fetched.accounts) {
       const account = await upsertProviderAccount(tx, userId, connectionId, {
@@ -165,14 +201,13 @@ export async function runSync(
       }
     }
 
-    await recordSyncSuccess(tx, userId, connectionId, fetched.cursor);
+    if (!(await recordSyncSuccess(tx, userId, connectionId, fetched.cursor))) {
+      throw new DisconnectedMeanwhile();
+    }
     await resolveAlerts(tx, userId, failingKey(connectionId));
     await resolveAlerts(tx, userId, reconnectKey(connectionId));
     return { added, updated, skipped, removed };
-  });
-
-  const analysis = await analyse(db, userId, deps.today);
-  return { status: "ok", ...counts, analysis };
+  }
 }
 
 interface Fetched {
@@ -216,6 +251,7 @@ async function recordFailure(
   userId: string,
   connectionId: string,
   error: unknown,
+  failuresSoFar: number,
 ): Promise<SyncOutcome> {
   // Anything that is not a ProviderError is unexpected. Its message may hold details
   // that should not be shown or stored, so only a fixed sentence is recorded.
@@ -227,14 +263,19 @@ async function recordFailure(
           code: "UNEXPECTED",
           reason: "Something went wrong while fetching your data. Warren will try again.",
         };
+  if (failure.kind === "temporary" && deps.willRetry) {
+    return { status: "failed", ...failure, consecutiveFailures: failuresSoFar, recorded: false };
+  }
   const consecutiveFailures = await recordSyncFailure(db, userId, connectionId, failure);
+  // Nothing was recorded: the user disconnected meanwhile, and has nothing to be told.
+  if (consecutiveFailures === 0) return { status: "disconnected" };
 
   if (failure.kind === "auth") {
     await insertAlerts(db, userId, [
       {
         type: "needs_reconnect",
         connectionId,
-        dedupeKey: `${reconnectKey(connectionId)}${deps.today}`,
+        dedupeKey: reconnectKey(connectionId),
         message: "A connection needs you to sign in again. Until then you can import a statement.",
       },
     ]);
@@ -249,5 +290,5 @@ async function recordFailure(
       },
     ]);
   }
-  return { status: "failed", ...failure, consecutiveFailures };
+  return { status: "failed", ...failure, consecutiveFailures, recorded: true };
 }

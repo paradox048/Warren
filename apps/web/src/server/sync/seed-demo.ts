@@ -4,6 +4,7 @@ import {
   createAccount,
   insertNewTransactions,
   listAccounts,
+  listRates,
   recordHomeVisit,
   replaceHoldings,
   saveRates,
@@ -88,9 +89,15 @@ export async function seedDemo(db: Executor, userId: string, today: IsoDate): Pr
       }
     }
 
-    await saveRates(tx, [
-      { date: addDays(today, -400), from: "USD", to: "CAD", rate: DEMO_USD_CAD },
-    ]);
+    // Rates are shared by every user, and saving one replaces what is stored for that
+    // day. The made-up rate is only added when no real one already covers that day.
+    const rateDate = addDays(today, -400);
+    const covered = (await listRates(tx)).some(
+      (r) => r.from === "USD" && r.to === "CAD" && r.date <= rateDate,
+    );
+    if (!covered) {
+      await saveRates(tx, [{ date: rateDate, from: "USD", to: "CAD", rate: DEMO_USD_CAD }]);
+    }
     // Home's digest reports what changed since the last visit: pretend that was two days ago.
     await recordHomeVisit(tx, userId, new Date(Date.parse(`${addDays(today, -2)}T12:00:00Z`)));
     await analyse(tx, userId, today);

@@ -40,8 +40,11 @@ export class ImportError extends Error {
  * then runs the analysis (spec 13.4). The file itself is never stored.
  *
  * Balance: where a provider keeps the account up to date, its balance wins and the file
- * changes nothing. Otherwise a balance from the form or the file is taken as given, and
- * failing that, new rows dated after the stored balance date move the balance forward.
+ * changes nothing. Otherwise a balance from the form, or failing that the file, replaces
+ * the stored one only when it is at least as recent: its date is on or after the stored
+ * balance date and not after today. An older one is ignored, so importing an old
+ * statement to fill in history never winds the balance back. New rows dated after the
+ * balance date in force then move the balance, and its date, forward.
  */
 export async function importStatement(
   db: Executor,
@@ -79,22 +82,27 @@ export async function importStatement(
         ? null
         : ((await listConnections(tx, userId)).find((c) => c.id === account.connectionId) ?? null);
     if (connection?.status !== "healthy") {
-      const given =
+      const stored = account.balanceAsOf;
+      const offered =
         options.balance !== undefined && options.balanceAsOf !== undefined
           ? { amount: options.balance, asOf: options.balanceAsOf }
           : statement.balance;
-      if (given) {
-        await updateAccount(tx, userId, accountId, {
-          balance: given.amount,
-          balanceAsOf: given.asOf,
-        });
-      } else if (account.balanceAsOf !== null) {
-        const since = account.balanceAsOf;
-        const newer = inserted.filter((t) => t.date > since);
-        if (newer.length > 0) {
+      const given =
+        offered !== null &&
+        offered.asOf <= options.today &&
+        (stored === null || offered.asOf >= stored)
+          ? offered
+          : null;
+      const base = given ?? (stored === null ? null : { amount: account.balance, asOf: stored });
+      if (base !== null) {
+        const newer = inserted.filter((t) => t.date > base.asOf);
+        if (given !== null || newer.length > 0) {
           await updateAccount(tx, userId, accountId, {
-            balance: account.balance + newer.reduce((sum, t) => sum + t.amount, 0),
-            balanceAsOf: newer.reduce((latest, t) => (t.date > latest ? t.date : latest), since),
+            balance: base.amount + newer.reduce((sum, t) => sum + t.amount, 0),
+            balanceAsOf: newer.reduce(
+              (latest, t) => (t.date > latest ? t.date : latest),
+              base.asOf,
+            ),
           });
         }
       }

@@ -347,6 +347,79 @@ describe("shortfall", () => {
   test("being overdrawn already is a shortfall", () => {
     expect(project([pay()], [{ ...chequing, balance: -5000 }]).shortfall).toBe(true);
   });
+
+  describe("when pay is due but has not posted", () => {
+    const held: Account = { ...chequing, balance: 20000 };
+    const rentToday = series({
+      accountId: "chq",
+      kind: "bill",
+      amount: 150000,
+      lastDate: "2026-11-09",
+      nextDate: "2026-12-09",
+    });
+
+    test.each([
+      ["due today", { lastDate: "2026-11-25", nextDate: "2026-12-09" }],
+      ["a day late", { lastDate: "2026-11-24", nextDate: "2026-12-08" }],
+    ])("pay %s does not cover today's charges", (_name, dates) => {
+      const result = project([pay(dates), rentToday], [held]);
+      expect(result).toMatchObject({
+        horizonReason: "payday_due",
+        spare: -130000,
+        lowestBeforeHorizon: -130000,
+        shortfall: true,
+      });
+      expect(headlineFor(result)).toMatchObject({ state: "short", shortBy: 130000 });
+      expect(shortfallAlert(result)).not.toBeNull();
+    });
+
+    test("the look-ahead line still shows the expected deposit arriving first", () => {
+      const result = project(
+        [pay({ lastDate: "2026-11-25", nextDate: "2026-12-09" }), rentToday],
+        [held],
+      );
+      expect(result.lookAhead.slice(0, 2).map((i) => [i.kind, i.balanceAfter])).toEqual([
+        ["income", 260000],
+        ["bill", 110000],
+      ]);
+      expect(result.lowestBalance).toBe(20000);
+    });
+
+    test("covered means the money held pays for today's charges, so spare is not negative", () => {
+      const result = project(
+        [pay({ lastDate: "2026-11-25", nextDate: "2026-12-09" }), rentToday],
+        [{ ...chequing, balance: 150000 }],
+      );
+      expect(result).toMatchObject({ shortfall: false, spare: 0 });
+      expect(headlineFor(result).state).toBe("covered_pay_due");
+    });
+
+    test("a smaller income due today is not credited against today's charges either", () => {
+      const sideJob = pay({
+        merchant: "SIDE GIG",
+        amount: 140000,
+        interval: "weekly",
+        lastDate: "2026-12-02",
+        nextDate: "2026-12-09",
+      });
+      const result = project([pay(), sideJob, rentToday], [held]);
+      expect(result).toMatchObject({ horizonReason: "payday", shortfall: true });
+      expect(result.lowestBeforeHorizon).toBe(-130000);
+    });
+
+    test("income expected on a later day before the horizon still counts from that day", () => {
+      const sideJob = pay({
+        merchant: "SIDE GIG",
+        amount: 140000,
+        interval: "weekly",
+        lastDate: "2026-12-03",
+        nextDate: "2026-12-10",
+      });
+      const rentTomorrow = { ...rentToday, lastDate: "2026-11-10", nextDate: "2026-12-10" };
+      const result = project([pay(), sideJob, rentTomorrow], [held]);
+      expect(result).toMatchObject({ shortfall: false, lowestBeforeHorizon: 10000 });
+    });
+  });
 });
 
 describe("upcomingOccurrences", () => {

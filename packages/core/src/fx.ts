@@ -40,7 +40,52 @@ export class MissingRateError extends Error {
   }
 }
 
-/** Converts using the rate in force on `date`. Throws MissingRateError if there is none. */
+/**
+ * The rate to use for a date in the past. Like `rateOn`, except that a date before the
+ * first stored rate for the pair gets that first rate: history can reach further back
+ * than the stored rates do, and an approximate conversion of an old amount is more use
+ * than none. Returns null only when the pair has no stored rate at all.
+ */
+export function historicalRateOn(
+  rates: readonly FxRate[],
+  date: IsoDate,
+  from: string,
+  to: string,
+): number | null {
+  const onOrBefore = rateOn(rates, date, from, to);
+  if (onOrBefore !== null) return onOrBefore;
+  let earliest: { date: IsoDate; rate: number } | null = null;
+  for (const r of rates) {
+    let rate: number;
+    if (r.from === from && r.to === to) rate = r.rate;
+    else if (r.from === to && r.to === from) rate = 1 / r.rate;
+    else continue;
+    if (earliest === null || r.date < earliest.date) earliest = { date: r.date, rate };
+  }
+  return earliest === null ? null : earliest.rate;
+}
+
+/**
+ * Converts an amount dated in the past, with the fallback of `historicalRateOn`.
+ * Throws MissingRateError only when the pair has no stored rate at all.
+ */
+export function convertHistorical(
+  value: Money,
+  to: string,
+  date: IsoDate,
+  rates: readonly FxRate[],
+): Money {
+  if (value.currency === to) return value;
+  const rate = historicalRateOn(rates, date, value.currency, to);
+  if (rate === null) throw new MissingRateError(value.currency, to, date);
+  return convert(value, rate, to);
+}
+
+/**
+ * Converts using the rate in force on `date`. Throws MissingRateError if there is none.
+ * Strict on purpose: it is used for today's balances and the projection, where a rate
+ * from some other time would give a wrong figure with nothing to show for it.
+ */
 export function convertOn(
   value: Money,
   to: string,

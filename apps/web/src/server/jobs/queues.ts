@@ -69,21 +69,40 @@ export async function enqueueDue(boss: PgBoss, db: Db, now: Date): Promise<numbe
   return queued;
 }
 
-/** Runs one sync job. A temporary failure is thrown so the queue retries it with backoff. */
+/** Which attempt of a job this is, as the queue reports it. */
+export interface SyncAttempt {
+  /** How many times the job has already been retried: 0 on the first attempt. */
+  readonly retryCount: number;
+  readonly retryLimit: number;
+}
+
+/**
+ * Runs one sync job. A temporary failure is thrown so the queue retries it with backoff.
+ * The retries of one job are one failed sync, not several (spec 13.9 counts syncs that
+ * fail in a row), so the failure is recorded on the connection only by the last attempt.
+ * Without `attempt` the job is taken to have no retries left.
+ */
 export async function handleSync(
   db: Executor,
   job: SyncJob,
   tokenKey: Buffer,
   today: IsoDate,
+  attempt?: SyncAttempt,
+  adapterFor: typeof providerFor = providerFor,
 ): Promise<SyncOutcome | { status: "no_adapter" }> {
   const connection = await getConnectionForSync(db, job.userId, job.connectionId);
   if (!connection) return { status: "not_found" };
   const source = sourceSchema.safeParse(connection.provider);
-  const provider = source.success ? providerFor(source.data) : null;
+  const provider = source.success ? adapterFor(source.data) : null;
   if (!provider) return { status: "no_adapter" };
   const outcome = await runSync(
     db,
-    { provider, decrypt: (sealed) => decryptToken(sealed, tokenKey), today },
+    {
+      provider,
+      decrypt: (sealed) => decryptToken(sealed, tokenKey),
+      today,
+      willRetry: attempt !== undefined && attempt.retryCount < attempt.retryLimit,
+    },
     job.userId,
     job.connectionId,
   );

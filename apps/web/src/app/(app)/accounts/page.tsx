@@ -3,9 +3,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LIABILITY_TYPES, type Account, type AccountType, type Holding } from "@warren/core";
 import { useState, type FormEvent } from "react";
+import { ConnectionsCard } from "@/components/connections-card";
 import { Button, Card, Failed, H2, Loading, PageTitle } from "@/components/ui";
 import { api, errorMessage, keys } from "@/lib/api";
-import { money, onDay, plural } from "@/lib/format";
+import { balanceLabel, moneyIn, onDay, plural } from "@/lib/format";
 
 const field = "min-h-11 rounded-control border border-edge bg-surface px-3 text-ink";
 
@@ -89,6 +90,7 @@ export default function AccountsPage() {
         );
       })}
 
+      <ConnectionsCard today={today} />
       <AddAccount />
     </>
   );
@@ -109,7 +111,15 @@ function AccountRow({
     mutationFn: (isSpending: boolean) => api.accounts.update(account.id, { isSpending }),
     onSuccess: refresh,
   });
-  const owed = LIABILITY_TYPES.includes(account.type);
+  const shown = balanceLabel(
+    account.balance,
+    account.currency,
+    LIABILITY_TYPES.includes(account.type)
+      ? "liability"
+      : account.type === "chequing" || account.type === "savings"
+        ? "cash"
+        : "other",
+  );
   const registered = REGISTERED[account.registeredType];
   const canImport =
     account.connectionId === null &&
@@ -130,8 +140,8 @@ function AccountRow({
           </span>
         </span>
         <span className="flex flex-col items-end">
-          <span className="font-semibold">{money(Math.abs(account.balance))}</span>
-          {owed ? <span className="text-[13px] text-muted">owed</span> : null}
+          <span className="font-semibold">{shown.amount}</span>
+          {shown.note ? <span className="text-[13px] text-muted">{shown.note}</span> : null}
         </span>
         <label className="flex min-h-11 items-center gap-2 text-[13px]">
           <input
@@ -173,10 +183,7 @@ function AccountRow({
                     {holding.quantity.toLocaleString("en-CA", { maximumFractionDigits: 4 })} held
                   </span>
                 </span>
-                <span className="font-semibold">
-                  {money(holding.value)}
-                  {holding.currency !== "CAD" ? ` ${holding.currency}` : ""}
-                </span>
+                <span className="font-semibold">{moneyIn(holding.value, holding.currency)}</span>
               </li>
             ))}
         </ul>
@@ -284,9 +291,7 @@ function AddAccount() {
   return (
     <Card label="Add an account">
       <H2 className="mb-1.5">Add an account</H2>
-      <p className="m-0 pb-4 text-muted">
-        Add it by hand, then import a statement into it. Connecting a bank directly comes later.
-      </p>
+      <p className="m-0 pb-4 text-muted">Add it by hand, then import a statement into it.</p>
       <form onSubmit={submit} className="flex flex-wrap items-end gap-3">
         <label className="flex flex-[2_1_220px] flex-col gap-1.5 font-semibold">
           Name

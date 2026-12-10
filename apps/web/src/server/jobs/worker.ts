@@ -7,7 +7,7 @@
  */
 import { createDb, DEFAULT_DATABASE_URL, loadTokenKey } from "@warren/db";
 import { runMigrations } from "@warren/db/migrate";
-import { PgBoss } from "pg-boss";
+import { PgBoss, type JobWithMetadata } from "pg-boss";
 import { todayIn } from "../today";
 import {
   enqueueDue,
@@ -34,9 +34,15 @@ async function main(): Promise<void> {
   await boss.start();
   await setUpQueues(boss);
 
-  await boss.work<SyncJob>(SYNC_CONNECTION, async ([job]) => {
+  // The metadata says which attempt this is: only the last one records a failure.
+  const syncOptions = { includeMetadata: true } as const;
+  await boss.work(SYNC_CONNECTION, syncOptions, async (jobs: JobWithMetadata<SyncJob>[]) => {
+    const job = jobs[0];
     if (!job) return;
-    const outcome = await handleSync(db, job.data, tokenKey, todayIn());
+    const outcome = await handleSync(db, job.data, tokenKey, todayIn(), {
+      retryCount: job.retryCount,
+      retryLimit: job.retryLimit,
+    });
     log(`sync ${job.data.connectionId}: ${outcome.status}`);
   });
   await boss.work(SYNC_ALL, async () => {

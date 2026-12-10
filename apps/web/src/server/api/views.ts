@@ -4,6 +4,7 @@ import {
   headlineFor,
   isCounted,
   keptByPeriod,
+  MissingRateError,
   money,
   monthlyAmount,
   needsReview,
@@ -86,20 +87,38 @@ export async function loadProjection(
   return { accounts, series, rates, projection };
 }
 
+/**
+ * Kept and usual pace are extras beside the headline. A transaction in a currency Warren
+ * holds no rate for leaves them out; it must not take the rest of the answer with it.
+ */
+function unlessRateMissing<T>(work: () => T, otherwise: T): T {
+  try {
+    return work();
+  } catch (error) {
+    if (error instanceof MissingRateError) return otherwise;
+    throw error;
+  }
+}
+
 export async function cashFlowResponse(
   db: Executor,
   userId: string,
   today: IsoDate,
 ): Promise<CashFlowResponse> {
   const { accounts, rates, projection } = await loadProjection(db, userId, today);
-  const pace = usualPace({
-    transactions: await listAllTransactions(db, userId),
-    accounts,
-    rates,
-    incomeSeriesId: projection.incomeSeriesId,
-    today,
-    currency: DISPLAY_CURRENCY,
-  });
+  const transactions = await listAllTransactions(db, userId);
+  const pace = unlessRateMissing(
+    () =>
+      usualPace({
+        transactions,
+        accounts,
+        rates,
+        incomeSeriesId: projection.incomeSeriesId,
+        today,
+        currency: DISPLAY_CURRENCY,
+      }),
+    null,
+  );
   return {
     projection: projectionView(projection),
     accounts: accounts
@@ -117,15 +136,20 @@ export async function cashFlowResponse(
 
 export async function keptResponse(db: Executor, userId: string, today: IsoDate) {
   const { accounts, rates, projection } = await loadProjection(db, userId, today);
+  const transactions = await listAllTransactions(db, userId);
   return {
     currency: DISPLAY_CURRENCY,
-    periods: keptByPeriod({
-      transactions: await listAllTransactions(db, userId),
-      accounts,
-      rates,
-      incomeSeriesId: projection.incomeSeriesId,
-      today,
-      currency: DISPLAY_CURRENCY,
-    }),
+    periods: unlessRateMissing(
+      () =>
+        keptByPeriod({
+          transactions,
+          accounts,
+          rates,
+          incomeSeriesId: projection.incomeSeriesId,
+          today,
+          currency: DISPLAY_CURRENCY,
+        }),
+      [],
+    ),
   };
 }

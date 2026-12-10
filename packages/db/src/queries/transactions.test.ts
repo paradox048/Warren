@@ -3,10 +3,11 @@ import { describe, expect, test } from "vitest";
 import type { Tx } from "../client";
 import { transactions } from "../schema";
 import { createTestUser, withRollback } from "../testing/harness";
-import { createAccount } from "./accounts";
+import { createAccount, deleteAccount } from "./accounts";
 import {
   deleteByProviderIds,
   insertNewTransactions,
+  InvalidCursorError,
   linkSeriesTransactions,
   listAllTransactions,
   listTransactions,
@@ -350,5 +351,187 @@ describe("links", () => {
         .where(eq(transactions.seriesId, series!.id));
       expect(linked.map((t) => t.date)).toEqual(["2026-11-05"]);
       expect((await listTransactions(tx, userId, { seriesId: series!.id })).items).toHaveLength(1);
+    }));
+});
+
+describe("review fixes", () => {
+  test(
+    "a statement larger than one INSERT can bind is stored whole",
+    () =>
+      withRollback(async (tx) => {
+        const { userId, accountId } = await setUp(tx);
+        // 7,000 rows bind 77,000 parameters, over PostgreSQL's 65,535 a statement.
+        const rows = Array.from({ length: 7000 }, (_, i) =>
+          imported(`2026-${String((i % 12) + 1).padStart(2, "0")}-15`, -1000 - i, `ROW ${i}`),
+        );
+        const result = await insertNewTransactions(tx, userId, accountId, rows);
+        expect(result.inserted).toHaveLength(7000);
+        expect(new Set(result.inserted.map((t) => t.id)).size).toBe(7000);
+        expect(await listAllTransactions(tx, userId)).toHaveLength(7000);
+        // And the whole file is recognised when imported again.
+        expect(await insertNewTransactions(tx, userId, accountId, rows)).toMatchObject({
+          inserted: [],
+          skipped: 7000,
+        });
+      }),
+    60_000,
+  );
+
+  test("a provider id sent twice in one batch is stored once, the last copy winning", () =>
+    withRollback(async (tx) => {
+      const { userId, accountId } = await setUp(tx);
+      const result = await insertNewTransactions(tx, userId, accountId, [
+        synced("p1", "2026-11-05", -1649),
+        synced("p2", "2026-11-06", -500),
+        synced("p1", "2026-11-05", -1899),
+      ]);
+      expect(result).toMatchObject({ updated: 0, skipped: 0 });
+      expect(result.inserted.map((t) => [t.providerId, t.amount])).toEqual([
+        ["p1", -1899],
+        ["p2", -500],
+      ]);
+    }));
+
+  test("a repeated provider id that matches an imported row does not abort the batch", () =>
+    withRollback(async (tx) => {
+      const { userId, accountId } = await setUp(tx);
+      await insertNewTransactions(tx, userId, accountId, [imported("2026-11-05", -1649)]);
+      const result = await insertNewTransactions(tx, userId, accountId, [
+        synced("p1", "2026-11-05", -1649),
+        synced("p1", "2026-11-05", -1649),
+      ]);
+      expect(result).toMatchObject({ inserted: [], skipped: 1 });
+      expect((await listAllTransactions(tx, userId)).map((t) => t.providerId)).toEqual(["p1"]);
+    }));
+
+  test("a row on the same date is matched before an earlier row can take it", () =>
+    withRollback(async (tx) => {
+      const { userId, accountId } = await setUp(tx);
+      // One synced transit fare on Thursday, then a statement with a fare every weekday.
+      await insertNewTransactions(tx, userId, accountId, [synced("p1", "2026-11-05", -335)]);
+      const week = ["2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05", "2026-11-06"];
+      const result = await insertNewTransactions(
+        tx,
+        userId,
+        accountId,
+        week.map((date) => imported(date, -335, "PRESTO")),
+      );
+      expect(result).toMatchObject({ skipped: 1 });
+      expect(result.inserted.map((t) => t.date)).toEqual([
+        "2026-11-02",
+        "2026-11-03",
+        "2026-11-04",
+        "2026-11-06",
+      ]);
+      expect((await listAllTransactions(tx, userId)).map((t) => t.date)).toEqual(week);
+    }));
+
+  test("a synced row still finds a statement row a few days away", () =>
+    withRollback(async (tx) => {
+      const { userId, accountId } = await setUp(tx);
+      await insertNewTransactions(tx, userId, accountId, [
+        imported("2026-11-03", -335),
+        imported("2026-11-05", -335),
+      ]);
+      // The first has no row on its date and takes the nearest one left after the second.
+      const result = await insertNewTransactions(tx, userId, accountId, [
+        synced("p1", "2026-11-04", -335),
+        synced("p2", "2026-11-05", -335),
+      ]);
+      expect(result).toMatchObject({ inserted: [], skipped: 2 });
+      expect((await listAllTransactions(tx, userId)).map((t) => [t.date, t.providerId])).toEqual([
+        ["2026-11-03", "p1"],
+        ["2026-11-05", "p2"],
+      ]);
+    }));
+
+  test("a cursor that was not issued by a page is refused, not sent to the database", () =>
+    withRollback(async (tx) => {
+      const { userId, accountId } = await setUp(tx);
+      await insertNewTransactions(tx, userId, accountId, [imported("2026-11-05", -1649)]);
+      for (const cursor of ["abc", "2026-11-05", "2026-11-05_", "2026-13-45_x", "_x", "x_y"]) {
+        await expect(listTransactions(tx, userId, { cursor })).rejects.toBeInstanceOf(
+          InvalidCursorError,
+        );
+      }
+      // The transaction is still usable: nothing reached PostgreSQL.
+      expect((await listTransactions(tx, userId, { cursor: "2026-12-01_x" })).items).toHaveLength(
+        1,
+      );
+    }));
+
+  async function pairedTransfer(tx: Tx) {
+    const { userId, accountId } = await setUp(tx);
+    const savings = await createAccount(tx, userId, {
+      name: "Savings",
+      type: "savings",
+      currency: "CAD",
+    });
+    const [out] = (
+      await insertNewTransactions(tx, userId, accountId, [
+        synced("pending-1", "2026-11-05", -50000, "TRANSFER TO SAVINGS"),
+      ])
+    ).inserted;
+    const [inn] = (
+      await insertNewTransactions(tx, userId, savings.id, [
+        synced("s1", "2026-11-05", 50000, "TRANSFER FROM CHEQUING"),
+      ])
+    ).inserted;
+    // An unrelated pair that must be left alone.
+    const others = (
+      await insertNewTransactions(tx, userId, accountId, [
+        synced("o1", "2026-10-01", -100),
+        synced("o2", "2026-10-01", 100),
+      ])
+    ).inserted;
+    await setTransferPairs(tx, userId, [
+      { outflowId: out!.id, inflowId: inn!.id },
+      { outflowId: others[0]!.id, inflowId: others[1]!.id },
+    ]);
+    return { userId, accountId, savingsId: savings.id, inflowId: inn!.id };
+  }
+
+  test("deleting one half of a transfer un-pairs the other half", () =>
+    withRollback(async (tx) => {
+      const w = await pairedTransfer(tx);
+      // A second user holds a row with the same pair id: it is not theirs to clear.
+      const strangerId = await createTestUser(tx, "stranger");
+      const strangerAccount = await createAccount(tx, strangerId, {
+        name: "Chequing",
+        type: "chequing",
+        currency: "CAD",
+      });
+      const [theirs] = (
+        await insertNewTransactions(tx, strangerId, strangerAccount.id, [
+          imported("2026-11-05", -1),
+        ])
+      ).inserted;
+      const [half] = await tx.select().from(transactions).where(eq(transactions.id, w.inflowId));
+      await tx
+        .update(transactions)
+        .set({ transferPairId: half!.transferPairId })
+        .where(eq(transactions.id, theirs!.id));
+
+      expect(await deleteByProviderIds(tx, w.userId, w.accountId, ["pending-1"])).toBe(1);
+
+      const left = await listAllTransactions(tx, w.userId);
+      expect(left.find((t) => t.id === w.inflowId)?.transferPairId).toBeNull();
+      const untouched = left.filter((t) => t.providerId?.startsWith("o"));
+      expect(untouched.map((t) => t.transferPairId)).toEqual([
+        expect.any(String),
+        expect.any(String),
+      ]);
+      expect((await listAllTransactions(tx, strangerId))[0]?.transferPairId).toBe(
+        half!.transferPairId,
+      );
+    }));
+
+  test("deleting an account un-pairs the halves left in other accounts", () =>
+    withRollback(async (tx) => {
+      const w = await pairedTransfer(tx);
+      expect(await deleteAccount(tx, w.userId, w.savingsId)).toBe(true);
+      const left = await listAllTransactions(tx, w.userId);
+      expect(left.find((t) => t.providerId === "pending-1")?.transferPairId).toBeNull();
+      expect(left.filter((t) => t.transferPairId !== null)).toHaveLength(2);
     }));
 });

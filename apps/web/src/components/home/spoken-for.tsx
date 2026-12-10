@@ -1,6 +1,6 @@
 import type { ProjectionView } from "@warren/core";
 import Link from "next/link";
-import { dayCell, money, plural } from "@/lib/format";
+import { beforeHorizonNote, dayCell, money, plural } from "@/lib/format";
 import { Card, cx, H2 } from "../ui";
 
 const KIND: Readonly<Record<string, string>> = {
@@ -13,9 +13,10 @@ const KIND: Readonly<Record<string, string>> = {
 
 const ROWS = 8;
 
-/** What is coming, in date order, with a mark on what falls before the next pay. */
+/** What is coming, in date order, with a mark on what falls before the horizon. */
 export function SpokenFor({ projection }: { projection: ProjectionView }) {
   const rows = projection.lookAhead.slice(0, ROWS);
+  const beforeNote = beforeHorizonNote(projection.horizon, projection.horizonReason);
   return (
     <Card label="Spoken for" className="pb-2.5">
       <H2 className="mb-1.5">Spoken for</H2>
@@ -35,7 +36,7 @@ export function SpokenFor({ projection }: { projection: ProjectionView }) {
                   <span className="font-semibold">{row.label}</span>
                   <span className="text-[13px] text-muted">
                     {KIND[row.kind] ?? "Regular charge"}
-                    {row.overdue ? ", expected by now" : before ? ", before your pay" : ""}
+                    {row.overdue ? ", expected by now" : before ? beforeNote : ""}
                   </span>
                 </span>
                 <span className={cx("font-semibold", row.amount > 0 && "text-income")}>
