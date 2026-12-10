@@ -52,17 +52,43 @@ pnpm db:up                # PostgreSQL in Docker, on port 5433
 pnpm dev                  # http://localhost:3000
 ```
 
+To look around without connecting anything, create the demo household. Every name
+and figure in it is made up:
+
+```sh
+pnpm --filter @warren/web demo:seed    # sign in with DEMO_EMAIL and DEMO_PASSWORD from .env
+pnpm --filter @warren/web worker       # background syncs and exchange rates
+```
+
+Your own user is created with `pnpm --filter @warren/web user:create you@example.com`.
+There is no sign-up page.
+
 Checks:
 
 ```sh
-pnpm test
-pnpm typecheck
-pnpm lint
-pnpm build
+pnpm check                             # types, lint, tests and a production build
+pnpm --filter @warren/web e2e          # the browser journey; needs the database running
 ```
+
+## What works today
+
+| Area                                                        | State                                                                                                                                                              |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Home, Recurring, Transactions, Accounts, Net worth          | Built, on statement import and hand-entered accounts                                                                                                               |
+| Statement import (CIBC CSV, OFX and QFX)                    | Built. Importing the same file twice adds nothing                                                                                                                  |
+| Recurring and transfer detection, projection, kept, what-if | Built and tested against hand-worked examples                                                                                                                      |
+| Plaid (banks and cards)                                     | Adapter, connect flow and verified webhooks are written and unit-tested against Plaid's documented responses. Not yet run against Plaid's sandbox: that needs keys |
+| SnapTrade (brokerages)                                      | The same: written and unit-tested, not yet run against the live service                                                                                            |
+| iPhone app                                                  | Not started. The API it will use is the one the web app already uses                                                                                               |
+
+With no provider keys in `.env`, the connect buttons are hidden and Warren runs on
+imported statements alone.
 
 ## Security
 
-Warren has read-only access to institutions and never sees bank passwords. Provider
-tokens are encrypted at rest. No real financial data is stored in this repository; all
+Warren has read-only access to institutions and never sees bank passwords: you sign in
+on the institution's own page. Provider tokens are encrypted at rest and never sent to
+the browser or written to a log. A webhook is acted on only after its signature is
+verified, and all it can do is ask Warren to fetch again. Every API route checks the
+session first and every query is scoped to the signed-in user. No real financial data is stored in this repository; all
 fixtures are synthetic.

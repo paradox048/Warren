@@ -140,14 +140,15 @@ export function buildChart(input: ChartInput): ChartModel {
 
   // Labels above the plot: every pay, and the largest charge when there is room for it.
   const pays = items.filter((i) => i.kind === "income");
-  const labels: { left: string; text: string; tone: "in" | "out"; at: number }[] = pays.map(
-    (p) => ({
+  // A label too near the right edge would run over the value axis; its dashed line stays.
+  const labels: { left: string; text: string; tone: "in" | "out"; at: number }[] = pays
+    .map((p) => ({
       at: dayOf(p.date) / days,
       left: percent(dayOf(p.date) / days),
       text: `Pay ${moneyRound(p.amount, { plus: true })}`,
       tone: "in" as const,
-    }),
-  );
+    }))
+    .filter((label) => label.at < 0.9);
   const biggest = items
     .filter((i) => i.amount < 0 && i.kind !== "hypothetical")
     .sort((a, b) => a.amount - b.amount)[0];

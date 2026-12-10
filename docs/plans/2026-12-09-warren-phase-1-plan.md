@@ -514,3 +514,20 @@ Design tokens approved with the mockup:
 | Radii | 24px for the chart surface, 14px for other surfaces, 10px for controls |
 
 Order of work from here: M3b and M4b, then M5, M6, M7 as before.
+
+---
+
+## Status on 2026-12-10
+
+| Milestone | State |
+|---|---|
+| M0 to M6 | Done |
+| M7 | Done. The browser journey passes. Holdings are shown on Accounts, so there is no separate Investments screen. "Refresh now" is on each connection, so it appears once a provider is connected |
+| M8 Plaid | Adapter, routes, webhook verification and interface written, with unit tests on documented response shapes. **Not done:** step 7, the sandbox tests, which need keys |
+| M9 SnapTrade | The same. **Not done:** step 6, tests against the live service, which need keys |
+| M10 | Step 4 (security pass) and step 5 (docs) done. Steps 1 to 3 need real accounts |
+
+What is left needs the founder: the developer accounts and keys, a tunnel address for
+webhooks, and the real CIBC and Questrade connections. With keys in `.env`, the first
+thing to do is connect a sandbox institution and compare what Warren stores with what
+the adapters' unit tests assume.

@@ -395,7 +395,15 @@ No test requires a real bank account.
 
 These do not block Phase 1.
 
-- SnapTrade's developer pricing and limits are unconfirmed.
+- SnapTrade's pricing, as published on 2026-12-10: a free tier with up to five
+  brokerage connections and real-time data; above that, a monthly fee plus a charge per
+  connected user. One household fits the free tier. Limits: 250 requests a minute per
+  client. Non-production keys include a simulated brokerage for testing.
+- How SnapTrade labels Questrade's registered accounts (TFSA, RRSP, FHSA) is not
+  documented. Warren reads the kind from the account's own label; confirm on the first
+  real connection.
+- Whether a second regular deposit that lands before the main pay should count towards
+  spare (see 14.12).
 - Plaid's per-connection price in Canada is shown only during the production
   application.
 - The public product name needs a domain, app-store and trademark check.
@@ -778,3 +786,34 @@ to do anything except answer review questions.
 The review queue, the recurring screen, net worth, accounts, the "no chores"
 rule and every rule in section 13. Budgets, goals and categories remain out of
 Phase 1.
+
+### 14.12 Rules settled while building (2026-12-10)
+
+These were found by review of the finished code and are now how Warren behaves.
+
+- **Pay that is due but has not arrived.** When the main pay is due today or late and
+  has not posted, charges due today are not treated as paid from it. Warren says you
+  are short until the pay shows up in the account. The 30-day line still draws the
+  expected deposit (13.8).
+- **A second income before payday** is credited in the shortfall test from the day it
+  is expected, as 13.8 says, but is not part of spare (14.2). The two can therefore
+  disagree in a two-income household. This is an open item.
+- **Kept needs complete history.** A pay period is shown only when every day-to-day
+  account covers all of it. An account's history runs from its first transaction to the
+  later of its last transaction and the date of its balance. A day-to-day account with
+  no transactions means no periods are shown.
+- **Old amounts in another currency.** History (kept, usual pace, net worth over time)
+  uses the earliest exchange rate on file when there is none for an old date. Today's
+  balances and the projection never guess a rate.
+- **An older statement never rewinds a balance.** A balance from a statement replaces
+  the stored one only when it is dated on or after the stored balance and not after
+  today.
+- **Alerts that come back.** A shortfall that clears and returns alerts again. A sign-in
+  that stays broken is one alert, not one a day.
+- **Other currencies in the interface.** An amount not in Canadian dollars is labelled
+  with its currency, and the browser never adds two currencies together.
+- **Day to day** can be set only on chequing, savings and credit card accounts.
+- **Holdings** are shown under each investment account on Accounts. There is no
+  separate Investments screen.
+- **Each regular charge has its own page:** every time it was charged, price changes,
+  rename, change of kind, cancel, and "this does not repeat", each with an undo.

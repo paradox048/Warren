@@ -106,6 +106,8 @@ function AccountRow({
   today: string | undefined;
 }) {
   const refresh = useRefreshAll();
+  const canBeSpending =
+    account.type === "chequing" || account.type === "savings" || account.type === "credit";
   const [importing, setImporting] = useState(false);
   const toggle = useMutation({
     mutationFn: (isSpending: boolean) => api.accounts.update(account.id, { isSpending }),
@@ -143,16 +145,19 @@ function AccountRow({
           <span className="font-semibold">{shown.amount}</span>
           {shown.note ? <span className="text-[13px] text-muted">{shown.note}</span> : null}
         </span>
-        <label className="flex min-h-11 items-center gap-2 text-[13px]">
-          <input
-            type="checkbox"
-            className="h-5 w-5 accent-accent"
-            checked={account.isSpending}
-            disabled={toggle.isPending}
-            onChange={(event) => toggle.mutate(event.target.checked)}
-          />
-          Day to day
-        </label>
+        {/* Only money you can spend from, or a card you spend on, can be day to day. */}
+        {canBeSpending ? (
+          <label className="flex min-h-11 items-center gap-2 text-[13px]">
+            <input
+              type="checkbox"
+              className="h-5 w-5 accent-accent"
+              checked={account.isSpending}
+              disabled={toggle.isPending}
+              onChange={(event) => toggle.mutate(event.target.checked)}
+            />
+            Day to day
+          </label>
+        ) : null}
         {canImport ? (
           <Button aria-expanded={importing} onClick={() => setImporting((open) => !open)}>
             {importing ? "Close" : "Import a statement"}

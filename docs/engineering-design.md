@@ -910,6 +910,18 @@ Phase 3 decision, but the cost structure is fixed by this design.
 | 43 | Usual-pace comparison uses the user's own past pay periods, with no categories | A benchmark without a budget; first candidate to drop if it does not earn its place |
 | 44 | Home shows a digest since the last visit and says when nothing needs the user | A tracker people can leave alone is one they keep |
 | 45 | The 30-day chart marks only the lowest point on the line and shows money in and out as bars beneath | Per-charge markers cluttered the line and gave a $4 charge the weight of the rent |
+| 46 | Plaid and SnapTrade are called over plain HTTPS, with no vendor SDK | Two small files that show every request; no dependency to keep in step; easy to test with a stand-in `fetch` |
+| 47 | The Plaid adapter gathers every page of a sync before returning, and hands back the new cursor only then | Plaid requires a restart from the original cursor if data changes mid-sync; the engine already writes all-or-nothing |
+| 48 | A changed Plaid transaction is stored as remove-then-add; pending transactions are never stored | One code path for change and removal; money counts once it posts (spec 13.2) |
+| 49 | A webhook, once verified, only queues a sync. Its contents are not otherwise believed | The sync sees the truth for itself, including a broken sign-in, so there is one place where state changes |
+| 50 | An adapter exists only when its keys are in the environment; the interface asks the API which kinds can be connected | The app runs fully on statement import with no keys, and never shows a button that cannot work |
+| 51 | SnapTrade's per-user secret is kept encrypted twice: once per user, and inside each connection's sealed token | A sync needs nothing but the connection row, so the worker does not depend on the web server's context |
+| 52 | Disconnecting tells the institution to forget the connection, then deletes the token even if that call fails | Access really ends; a provider outage cannot keep a token alive |
+| 53 | Statement balances are accepted only when dated on or after the stored balance | An old statement must never rewind today's figure |
+| 54 | History converts at the earliest known rate when none exists for an old date; today's figures never guess | A missing rate from years ago should not take down Home, but a wrong rate today would mislead |
+| 55 | Request bodies are size-limited before they are read, including on unauthenticated webhook routes | Anyone can call a webhook address; memory use must not be theirs to choose |
+| 56 | The browser journey runs against a real server and database, with its own user and synthetic statements written outside the repository | It tests what a person does; nothing real or generated is ever committed |
+| 57 | Independent review after each large batch: one reviewer per area, a second told to refute each finding, then separate fixers with separate files | Thirty real defects were found this way that the tests had not caught |
 
 ## Research on the home screen framing (2026-12-09)
 
