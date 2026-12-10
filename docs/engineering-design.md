@@ -1,7 +1,11 @@
 # Warren: engineering design
 
 Date: 2026-12-09
-Status: awaiting review
+Status: built. Plaid has been run end to end against its sandbox. SnapTrade's request
+signing and user registration are confirmed against the live service; its accounts and
+holdings await a connected brokerage. No real bank or brokerage is connected yet.
+Where an older passage and the code disagreed, the passage has been corrected in place or
+points to the later rule.
 
 This document records how Warren is built and why. Each decision lists what was
 chosen, the reasoning, and the alternatives that were turned down. The feature
@@ -175,7 +179,7 @@ and only through the provider interface.
 | Sign-in | Better Auth (self-hosted) |
 | Client data fetching | TanStack Query |
 | Styling | Tailwind CSS |
-| Charts | Recharts |
+| Charts | Hand-built SVG; no chart library |
 | Background jobs | pg-boss (queue stored in PostgreSQL) |
 | Bank data | Plaid |
 | Brokerage data | SnapTrade |
@@ -266,7 +270,8 @@ them, so both ends stay in step without code generation.
 **Why.** It runs inside our server and stores users in our PostgreSQL
 database, so the user list is not held by a third party. It supports cookie
 sessions for the web and bearer tokens for the phone app, and has an Expo
-integration. For a product holding financial data, "your identity never leaves
+integration. Today only cookie sessions are set up: no bearer-token plugin is
+configured, and sign-in for the phone app is future work. For a product holding financial data, "your identity never leaves
 our database" is a simpler privacy position.
 
 **Turned down.**
@@ -303,8 +308,9 @@ not provide one, which affects the hosting choice in
 - **Tailwind CSS** keeps styling next to the markup with no separate
   stylesheet to maintain. Its React Native equivalent (NativeWind) makes the
   later port easier.
-- **Recharts** covers the net worth line and breakdown charts with little
-  code. Replaceable if the charts outgrow it.
+- **Charts are hand-built SVG**, with the geometry in
+  `apps/web/src/lib/chart.ts` so it can be unit-tested. Recharts was the
+  first choice and was never installed; it is not a dependency.
 
 ### 4.10 Package manager: pnpm workspaces
 
@@ -363,14 +369,22 @@ interface:
 
 ```ts
 interface Provider {
-  id: "plaid" | "snaptrade" | "import" | "manual";
-  beginConnect(userId: string): Promise<ConnectSession>;
-  completeConnect(userId: string, payload: unknown): Promise<ConnectionRef>;
+  readonly id: Source; // "plaid" | "snaptrade" | "import" | "manual"
+  // Pass the stored connection to sign in again to it, not to make a new one.
+  beginConnect(userId: string, existing?: ConnectionRef): Promise<ConnectSession>;
+  // Returns what to store: institution, provider item id, access token.
+  completeConnect(userId: string, payload: unknown): Promise<NewConnection>;
   fetchAccounts(conn: ConnectionRef): Promise<RawAccount[]>;
-  fetchActivity(conn: ConnectionRef, cursor?: string): Promise<ActivityPage>;
+  fetchActivity(conn: ConnectionRef, cursor?: string | null): Promise<ActivityPage>;
   fetchHoldings?(conn: ConnectionRef): Promise<RawHolding[]>;
 }
 ```
+
+This matches `packages/providers/src/types.ts`. The cursor may be null, both
+going in and in the `ActivityPage` that comes back. Two more methods,
+`remove(conn)` and `verifyWebhook(...)`, are not part of the shared interface:
+they sit on the concrete Plaid and SnapTrade adapters, because the import and
+manual sources have nothing to revoke and receive no webhooks.
 
 The rest of the system knows only this interface. Swapping Plaid for another
 aggregator, or adding a direct Questrade adapter, touches one file.
@@ -433,7 +447,7 @@ fetching, so net worth is complete without special cases elsewhere.
 | Daily schedule | Baseline freshness for every connection |
 | Provider webhook | Sync early when the provider says new data is ready |
 | "Refresh now" | User-initiated |
-| After connect or import | Immediate first load |
+| After connect or import | Immediate first load. A new connection also gets follow-up syncs 20 seconds, 90 seconds and 10 minutes later (decision 65) |
 
 All four enqueue the same job. pg-boss guarantees one running job per
 connection, so a webhook arriving mid-sync cannot cause a double write.
@@ -456,10 +470,11 @@ state intact and never half-applies.
 The same real-world transaction can arrive twice: from a re-run sync, or from
 both a sync and an imported statement.
 
+*Superseded by spec section 13.3 (and decision 30 below), which the code
+follows: fingerprints were replaced by source-aware matching on 2026-12-10.
+Everything in this subsection about fingerprints is kept for the record only.*
+
 - Each transaction stores the provider's id when one exists.
-- *Superseded on 2026-12-10: fingerprints were replaced by source-aware
-  matching, described in spec section 13.3 and decision 30 below. The original
-  rule is kept here for the record.*
 - Each also stores a **fingerprint**: a hash of account, date, amount and
   normalised description.
 - An incoming row is skipped if its provider id or its fingerprint already
@@ -472,8 +487,10 @@ both a sync and an imported statement.
 no provider ids, and the import fallback is a core feature.
 
 **Known limit.** A pending transaction can change amount or date when it
-posts. Plaid reports this explicitly as a removal plus an addition, which the
-engine follows. Imported files contain posted transactions only.
+posts. Pending transactions are never stored (spec 13.2), so the posted one
+arrives as a new row. A posted transaction that Plaid later changes is
+updated in place by its provider id (decision 48). Imported files contain
+posted transactions only.
 
 ### 7.4 Connection health
 
@@ -567,10 +584,12 @@ recurring series.
 - **Spending accounts**: chequing accounts and credit cards by default; the
   user can change the flag per account.
 - **Spendable now** = chequing balances minus credit card balances owed.
-- **Horizon** = the next expected income date, or month-end if no income has
-  been detected.
+- **Horizon** = the next expected date of the regular pay, or the first day
+  of next month if no regular income has been detected. The regular pay is
+  chosen by its monthly-equivalent amount (decision 59, spec 13.8).
 - **Left to spend** = spendable now minus every expected subscription, bill
-  and saving occurrence before the horizon.
+  and saving occurrence before the horizon, plus income expected from a
+  second source before it (decision 58).
 - **Look-ahead** = expected charges and income for the next 30 days with a
   running balance, and the lowest projected point.
 
@@ -655,18 +674,26 @@ erDiagram
   users ||--o{ alerts : receives
 ```
 
+The diagram shows the first ten tables. The table below lists all seventeen in
+`packages/db/src/schema.ts`.
+
 | Table | Key fields |
 |---|---|
 | `users` | managed by Better Auth |
-| `connections` | provider, institution, encrypted token, cursor, status, last synced, last error |
-| `accounts` | connection, name, type, registered type, currency, balance, spending-account flag |
-| `transactions` | account, date, amount, currency, raw description, merchant, provider category, provider id, fingerprint, transfer pair, series |
+| `sessions`, `auth_accounts`, `verifications` | Better Auth's own tables: sign-in sessions, the hashed password, and verification values |
+| `connections` | provider, institution, provider item id, encrypted token, cursor, status, consecutive failures, last synced, last error code and reason |
+| `provider_users` | provider, the provider's id for this user, encrypted secret. SnapTrade needs it before any connection exists |
+| `accounts` | connection, provider account id, name, type, registered type, currency, balance, `balance_as_of`, `history_from`, `history_through`, spending-account flag |
+| `history_ranges` | account, start, end (both included): a stretch of days for which the account's transactions are held in full. Stretches that touch or overlap are stored as one |
+| `transactions` | account, date, amount, currency, raw description, merchant, provider category, source, provider id, transfer pair, series |
 | `holdings` | account, symbol, name, quantity, value, currency, as-of date |
 | `balance_snapshots` | account, date, balance, currency |
-| `recurring_series` | merchant, kind (subscription, bill, income, saving), interval, amount, currency, confidence, status, next expected, user-set name |
+| `recurring_series` | account, merchant, user-set name, kind (subscription, bill, income, saving), direction, interval, amount, currency, amount kind (fixed or variable), confidence, status, confirmed, last date, next expected, occurrences |
 | `recurring_price_changes` | series, date, old amount, new amount |
-| `alerts` | type, subject, created, read |
+| `alerts` | type, series or connection, de-duplication key, message, created, read, resolved |
 | `fx_rates` | date, from, to, rate |
+| `set_asides` | amount, currency, created, released |
+| `user_state` | when Home was last opened |
 
 **Design choices.**
 
@@ -679,9 +706,14 @@ erDiagram
   contribution tracking needs no migration of existing rows.
 - **Soft state, hard data.** Detection results can be rebuilt from
   transactions at any time. Transactions and snapshots are never rebuilt.
-- **Indexes** on `(account_id, date)`, `(account_id, fingerprint)` and
-  `(account_id, provider_id)` for the transactions table, which is the only
-  one expected to grow large.
+- **Indexes** on `(account_id, date)`, `(user_id, date)`, `(series_id)` and
+  a unique `(account_id, provider_id)` for the transactions table, which is
+  the only one expected to grow large. There is no fingerprint column or
+  index: superseded by spec section 13.3.
+- **History is recorded, not inferred.** `history_ranges` holds the stretches
+  of days each account's transactions are complete for; the newest unbroken
+  stretch is copied to `accounts.history_from` and `history_through`
+  (decisions 60 and 61).
 
 ## 10. API
 
@@ -709,7 +741,9 @@ finished, already-exercised backend.
 ## 11. Sign-in and authorisation
 
 - Email and password through Better Auth. Passwords are hashed by the library.
-- Web sessions use HTTP-only cookies. The phone app will use bearer tokens.
+- Sessions are cookie-only: HTTP-only cookies, kept in the database. No
+  bearer-token sign-in is configured. Sign-in for the phone app is future
+  work.
 - **Authorisation is by ownership.** Every query function in `packages/db`
   takes a `userId` as a required first argument. There is no way to call one
   without it, so a route cannot forget the filter.
@@ -742,10 +776,16 @@ PostgreSQL as a second barrier.
 | Screen | Purpose |
 |---|---|
 | Home | Whether the user is covered until payday and the sum behind the spare figure, the 30-day chart with a what-if, what was kept last pay period, a digest of what changed, upcoming charges, then recurring totals, review queue and net worth summary (spec section 14) |
-| Accounts | Balances, connection health, add connection, manual account, import |
+| Recurring (`/recurring`) | Subscriptions, bills, savings and income, with totals per month or per year, the review queue, and what has stopped or been hidden |
+| Regular charge (`/recurring/[id]`) | One charge's own page: every time it was charged, price changes, rename, change of kind, cancel, "this does not repeat" |
+| Accounts (`/accounts`) | Balances, holdings under each investment account, connection health, add connection, manual account, import |
+| Brokerage return (`/accounts/connected`) | Finishes a SnapTrade connection after the brokerage sends the user back |
 | Transactions | Search across accounts; transfer and recurring markers |
-| Investments | Holdings per brokerage account |
 | Net worth | History and breakdown |
+| Sign-in (`/sign-in`) | Email and password |
+
+There is no Investments screen. One was planned; holdings are shown on
+Accounts instead (spec 14.12).
 
 The home screen is the product's argument, so it is designed first and
 proposed as a mockup before being built. Visual design is not fixed by this
@@ -774,8 +814,9 @@ document.
 - *Progressive web app only.* No App Store presence and weak notifications on
   iPhone.
 
-**What Phase 1 does to prepare.** API-first server, token-capable sign-in,
-`core` kept free of server-only code, and a reserved `apps/mobile` folder.
+**What Phase 1 does to prepare.** API-first server, a sign-in library that
+can issue bearer tokens (not yet configured; see section 11), `core` kept
+free of server-only code, and a reserved `apps/mobile` folder.
 
 ## 15. Testing
 
@@ -787,8 +828,8 @@ document.
 | Sync engine | Against a fake provider | Tests cursors, retries and de-duplication without a network |
 | Query functions | Against a real PostgreSQL in Docker | Mocks of a database hide real query errors |
 | API routes | Authorisation tests on every route | Cross-user leaks are the worst possible bug |
-| Provider adapters | Against Plaid and SnapTrade sandboxes, run separately | Need credentials and a network |
-| Critical journeys | Playwright: sign in, connect in sandbox, see a subscription | Confirms the pieces work together |
+| Provider adapters | Unit tests with a stand-in `fetch`; and trial scripts run by hand against Plaid's sandbox and the live SnapTrade service (`try:plaid`, `try:plaid-sync`, `try:snaptrade`) | The scripts need credentials and a network, so they are not part of the suite |
+| Critical journeys | Playwright (`apps/web/e2e/journey.spec.ts`): sign in, add two accounts by hand, import a statement into each, then use Home. It connects to no provider | Confirms the pieces work together, with no provider keys |
 
 No test needs a real bank account. Fixtures are synthetic; real statements are
 never committed.
@@ -825,9 +866,12 @@ particular host.
 
 ### 16.3 Continuous integration
 
-GitHub Actions on every push: type check, lint, unit tests, database tests
-against a PostgreSQL service container. Sandbox integration tests run on
-demand because they need provider keys.
+GitHub Actions (`.github/workflows/ci.yml`) runs on pushes to `main` and on
+every pull request. One job, with a PostgreSQL 17 service container: install
+with a frozen lockfile, type check, lint, all tests (unit, database and
+route), then a production build. It does not run the Playwright journey or
+the sandbox trial scripts; those are run by hand, the scripts because they
+need provider keys.
 
 ## 17. Costs
 
@@ -912,7 +956,7 @@ Phase 3 decision, but the cost structure is fixed by this design.
 | 45 | The 30-day chart marks only the lowest point on the line and shows money in and out as bars beneath | Per-charge markers cluttered the line and gave a $4 charge the weight of the rent |
 | 46 | Plaid and SnapTrade are called over plain HTTPS, with no vendor SDK | Two small files that show every request; no dependency to keep in step; easy to test with a stand-in `fetch` |
 | 47 | The Plaid adapter gathers every page of a sync before returning, and hands back the new cursor only then | Plaid requires a restart from the original cursor if data changes mid-sync; the engine already writes all-or-nothing |
-| 48 | A changed Plaid transaction is stored as remove-then-add; pending transactions are never stored | One code path for change and removal; money counts once it posts (spec 13.2) |
+| 48 | A changed Plaid transaction is updated in place by its provider id; only ids Plaid reports removed, or that went back to pending, are removed; pending transactions are never stored (corrected: this row first said remove-then-add) | Removals are applied after additions, so listing a changed transaction as both would delete it again; money counts once it posts (spec 13.2) |
 | 49 | A webhook, once verified, only queues a sync. Its contents are not otherwise believed | The sync sees the truth for itself, including a broken sign-in, so there is one place where state changes |
 | 50 | An adapter exists only when its keys are in the environment; the interface asks the API which kinds can be connected | The app runs fully on statement import with no keys, and never shows a button that cannot work |
 | 51 | SnapTrade's per-user secret is kept encrypted twice: once per user, and inside each connection's sealed token | A sync needs nothing but the connection row, so the worker does not depend on the web server's context |
@@ -922,6 +966,17 @@ Phase 3 decision, but the cost structure is fixed by this design.
 | 55 | Request bodies are size-limited before they are read, including on unauthenticated webhook routes | Anyone can call a webhook address; memory use must not be theirs to choose |
 | 56 | The browser journey runs against a real server and database, with its own user and synthetic statements written outside the repository | It tests what a person does; nothing real or generated is ever committed |
 | 57 | Independent review after each large batch: one reviewer per area, a second told to refute each finding, then separate fixers with separate files | Thirty real defects were found this way that the tests had not caught |
+| 58 | Spare includes income expected from a second source before payday, shown as its own term in the sum | Leaving it out understated spare for a household with two incomes; a separate term keeps the sum checkable by hand |
+| 59 | The horizon is the regular pay, chosen by monthly-equivalent amount among weekly, two-weekly and monthly income; never a rare larger deposit | A quarterly or yearly deposit is larger on the day but is not what the household lives on until; picking it would push the horizon months away |
+| 60 | Accounts record the stretches of days their history is complete for (history ranges); a typed balance never proves history | Kept needs to know which days are fully held. A single date could not describe a gap between two statements, and a balance says nothing about transactions |
+| 61 | An empty account the bank reports is complete as far back as the fetch reached | No transactions is a true answer for those days; without this one unused account would hide every kept period |
+| 62 | A deposit that arrived early is not expected again | It is already in the balance, so expecting it as well would count it twice in spare and on the chart |
+| 63 | The chart sentence and the what-if verdict are worded from the same test as the headline, with `core` returning the figures | Two tests could disagree on the same screen; the browser only words what the server worked out |
+| 64 | A connection this server cannot fetch from is never called up to date | A stored status of healthy means nothing when no adapter is set up to fetch; saying "up to date" would hide stale balances |
+| 65 | A new connection gets follow-up syncs at 20 seconds, 90 seconds and 10 minutes | Banks hand over history in stages, and without a webhook reaching this server nothing else would bring the older transactions in |
+| 66 | The SnapTrade adapter uses the current API: `accounts/all`, `positions/all`, `balances/v2` and `DELETE /connection` | Found by running against the live service: the addresses the adapter was first written to had been retired |
+| 67 | Trial scripts exercise the adapters against the sandbox with a throwaway user and clean up after themselves | Unit tests on documented responses had already been wrong once; a real run is the check, and it must leave nothing behind |
+| 68 | TypeScript stays on 6.0.3 | typescript-eslint does not support 7.0 yet (see decision 38) |
 
 ## Research on the home screen framing (2026-12-09)
 

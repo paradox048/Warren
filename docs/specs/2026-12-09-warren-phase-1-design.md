@@ -102,7 +102,8 @@ packages/
   `/api/v1`. The future mobile app uses the same API. Pages never query the
   database directly.
 - **Sign-in:** Better Auth, self-hosted, with users stored in our database.
-  Cookie sessions for the web; bearer tokens available for the mobile app.
+  Sessions are cookie-only in the code today. Bearer-token sign-in for the
+  mobile app is not configured and is future work.
 - **Validation:** Zod schemas in `packages/core`, shared by the API and its
   clients.
 - **Tests:** Vitest.
@@ -124,18 +125,25 @@ Every source implements one interface:
 
 ```ts
 interface Provider {
-  id: "plaid" | "snaptrade" | "import" | "manual";
+  readonly id: Source; // "plaid" | "snaptrade" | "import" | "manual"
   // Start a connection; returns whatever the client needs to show the
-  // provider's own login (a link token or a redirect URL).
-  beginConnect(userId: string): Promise<ConnectSession>;
-  // Finish a connection after the user returns from the provider.
-  completeConnect(userId: string, payload: unknown): Promise<ConnectionRef>;
+  // provider's own login (a link token or a redirect URL). Pass the stored
+  // connection to sign in again to it, not to make a new one.
+  beginConnect(userId: string, existing?: ConnectionRef): Promise<ConnectSession>;
+  // Finish a connection after the user returns from the provider. Returns
+  // what to store: institution, provider item id, access token.
+  completeConnect(userId: string, payload: unknown): Promise<NewConnection>;
   fetchAccounts(conn: ConnectionRef): Promise<RawAccount[]>;
-  // Incremental: returns changes since the cursor, and a new cursor.
-  fetchActivity(conn: ConnectionRef, cursor?: string): Promise<ActivityPage>;
+  // Incremental: returns changes since the cursor, and a new cursor. The
+  // cursor may be null, going in and coming back.
+  fetchActivity(conn: ConnectionRef, cursor?: string | null): Promise<ActivityPage>;
   fetchHoldings?(conn: ConnectionRef): Promise<RawHolding[]>;
 }
 ```
+
+This is the interface in `packages/providers/src/types.ts`. `remove(conn)` and
+`verifyWebhook(...)` are not part of it: they sit on the concrete Plaid and
+SnapTrade adapters.
 
 | Adapter | Source | Notes |
 |---|---|---|
@@ -152,7 +160,8 @@ else changes.
 - Runs each connection once a day and on demand ("refresh now"). Plaid webhooks
   trigger an early sync when new data is ready.
 - Converts raw provider data into the common model in section 6.
-- **De-duplication:** each transaction stores the provider's own id when there
+- **De-duplication:** *superseded by 13.3, which the code follows; the
+  fingerprint rule below is kept for the record.* Each transaction stores the provider's own id when there
   is one. Imported rows have none, so each transaction also gets a fingerprint
   of account, date, amount and normalised description. An incoming row is
   skipped when its provider id or its fingerprint already exists for that
@@ -275,11 +284,16 @@ rate is used.
 | Screen | Shows |
 |---|---|
 | **Home** | Whether the user is covered until the next payday, with the sum behind the spare figure; the 30-day chart with a what-if; what was kept last pay period; a digest of what changed; upcoming charges; then recurring totals, review queue and net worth summary. Section 14 is authoritative |
-| **Accounts** | Every account grouped by type, with balance, currency, last-synced time and connection health; add connection; add manual account; import a statement |
+| **Recurring** (`/recurring`) | Subscriptions, bills, savings and income, with totals per month or per year, the review queue, and what has stopped or been hidden |
+| **Regular charge** (`/recurring/[id]`) | One charge's own page: every time it was charged, price changes, rename, change of kind, cancel, "this does not repeat" (14.12) |
+| **Accounts** (`/accounts`) | Every account grouped by type, with balance, currency, last-synced time and connection health; holdings under each investment account (symbol, quantity, value, currency); add connection; add manual account; import a statement |
+| **Brokerage return** (`/accounts/connected`) | Finishes a SnapTrade connection after the brokerage sends the user back |
 | **Transactions** | Searchable list across accounts with Plaid's category (read-only), transfer and recurring markers |
-| **Investments** | Holdings per brokerage account: symbol, quantity, value, currency |
 | **Net worth** | History chart and breakdown by account type |
 | **Sign-in** | Email and password |
+
+There is no Investments screen: superseded by 14.12, holdings are shown on
+Accounts.
 
 Visual design was proposed as a mockup and approved on 2026-12-09 (the
 "covered" version of Home, the Recurring screen and the iPhone home). Section
@@ -287,21 +301,29 @@ Visual design was proposed as a mockup and approved on 2026-12-09 (the
 
 ## 6. Data model
 
-All tables carry `user_id` except `fx_rates`. Money is stored as an integer in
-minor units (cents) with a three-letter currency code.
+All tables carry `user_id` except `fx_rates` and Better Auth's `verifications`
+(and `users` itself). Money is stored as an integer in
+minor units (cents) with a three-letter currency code. The table lists what is
+in `packages/db/src/schema.ts`; 13.10 and 14.10 record when each addition was
+made.
 
 | Table | Key fields |
 |---|---|
 | `users` | managed by Better Auth |
-| `connections` | provider, institution name, encrypted access token, sync cursor, status, last synced, last error code and reason |
-| `accounts` | connection, name, type (chequing, savings, credit, investment, loan, asset), registered type (TFSA, RRSP, FHSA, none), currency, current balance, spending-account flag |
-| `transactions` | account, date, amount, currency, raw description, normalised merchant, provider category, provider id, fingerprint, transfer pair id, recurring series id |
+| `sessions`, `auth_accounts`, `verifications` | Better Auth's own tables: sign-in sessions, the hashed password, and verification values |
+| `connections` | provider, institution name, provider item id, encrypted access token, sync cursor, status, consecutive failure count, last synced, last error code and reason |
+| `provider_users` | provider, the provider's id for this user, encrypted secret (13.10) |
+| `accounts` | connection, provider account id, name, type (chequing, savings, credit, investment, loan, asset), registered type (TFSA, RRSP, FHSA, none), currency, current balance, `balance_as_of`, `history_from`, `history_through`, spending-account flag |
+| `history_ranges` | account, start, end (both included): a stretch of days for which the account's transactions are held in full (14.12, "History held"). The newest unbroken stretch is copied to `accounts.history_from` and `history_through` |
+| `transactions` | account, date, amount, currency, raw description, normalised merchant, provider category, source, provider id, transfer pair id, recurring series id. No fingerprint: superseded by 13.3 |
 | `holdings` | account, symbol, name, quantity, value, currency, as-of date |
 | `balance_snapshots` | account, date, balance, currency |
-| `recurring_series` | merchant, kind (subscription, bill, income or saving), interval, current amount, currency, confidence, status, next expected date, user-set name |
+| `recurring_series` | account, merchant, user-set name, kind (subscription, bill, income or saving), direction, interval, current amount, currency, amount kind (fixed or variable), confidence, status, confirmed, last date, next expected date, occurrences |
 | `recurring_price_changes` | series, date, old amount, new amount |
-| `alerts` | type, series or connection, created, read |
+| `alerts` | type, series or connection, de-duplication key, message, created, read, resolved |
 | `fx_rates` | date, from currency, to currency, rate |
+| `set_asides` | amount, currency, created, released (14.10) |
+| `user_state` | time Home was last opened (14.10) |
 
 ## 7. API (`/api/v1`)
 
@@ -330,7 +352,7 @@ caller's own data.
 | Institution temporarily down | Connection marked `degraded`; retried on the next daily run. No action asked of the user until three consecutive failures. |
 | Provider rate limit or outage | Retry with backoff within the run, then treat as temporarily down. |
 | Import file unreadable | Nothing is written. The user sees which line failed and why. |
-| Import overlaps synced data | Overlapping rows are skipped by fingerprint; the user is told how many were added and how many skipped. |
+| Import overlaps synced data | Overlapping rows are skipped by the matching rules of 13.3 (not by fingerprint: superseded); the user is told how many were added and how many skipped. |
 | Missing exchange rate | Use the most recent earlier rate. |
 | Webhook with bad signature | Rejected and logged. |
 
@@ -371,8 +393,10 @@ Phase 3.
   re-running the same page twice, and sync-then-import and import-then-sync
   overlap producing no duplicates.
 - **Importers:** sample CIBC CSV and OFX files, including malformed ones.
-- **Providers:** integration tests against the Plaid and SnapTrade sandboxes,
-  run separately from the unit suite because they need credentials.
+- **Providers:** unit tests with a stand-in `fetch`, and trial scripts run by
+  hand against Plaid's sandbox and the live SnapTrade service
+  (`pnpm --filter @warren/web try:plaid`, `try:plaid-sync`, `try:snaptrade`),
+  separate from the unit suite because they need credentials.
 - **API:** authorisation tests on every route.
 
 No test requires a real bank account.
@@ -630,6 +654,8 @@ last arrived, offers the statement import, and its accounts count as not updatin
 - `POST /connections/begin` accepts a `connectionId` to reconnect.
 - `DELETE /connections/:id` accepts `purge=true`.
 - `POST /accounts/:id/import` accepts `balance` and `balanceAsOf`.
+- `GET /today` returns today's date in Toronto, so the browser words dates from the
+  server's day and not its own clock.
 
 ### 13.12 Background worker
 
@@ -851,7 +877,9 @@ These were found by review of the finished code and are now how Warren behaves.
   today's charges and not against later ones. The what-if uses the same calculation.
   The 30-day line still draws every expected deposit (13.8).
 - **Kept needs complete history.** A pay period is shown only when every day-to-day
-  account covers all of it. An account's history runs from its first transaction to its
+  account covers all of it. *How far an account's history runs is superseded by "History
+  held" below: it is the recorded stretches of days, and the date of a balance plays no
+  part.* An account's history runs from its first transaction to its
   last one. For an account fetched from an institution it runs on to the date of its
   balance; a balance typed by hand proves nothing about transactions. A day-to-day account with
   no transactions means no periods are shown.
@@ -879,7 +907,8 @@ These were found by review of the finished code and are now how Warren behaves.
   from the last sync extends what is held, and one that starts over begins at the
   oldest transaction the provider sends. Stretches that overlap or touch are joined;
   days between two statements that were never imported stay uncovered until they are,
-  in whatever order the files arrive. Kept uses the newest stretch, so quiet days
+  in whatever order the files arrive. The stretches are stored in `history_ranges`. An
+  empty account the bank reports is complete as far back as that fetch reached. Kept uses the newest stretch, so quiet days
   inside a statement count and a gap between statements never does. A typed balance
   never changes any of this.
 - **The 30-day sentence follows the headline's test.** The sentence beside the chart,

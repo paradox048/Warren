@@ -1,14 +1,15 @@
 # Warren: overview for review
 
 Date: 2026-12-10
-Branch described: `m11-iterate`, including its uncommitted changes
+Branch described: `m11-iterate`, at the commit "Run the whole pipeline against Plaid's sandbox and fix what it showed"
 
 This is one document covering the product design, the tech stack, the architecture, the
 implementation and the current state of Warren. It is written from the code and the three
 existing documents ([engineering design](engineering-design.md),
 [Phase 1 spec](specs/2026-12-09-warren-phase-1-design.md),
 [Phase 1 plan](plans/2026-12-09-warren-phase-1-plan.md)). Where the code and those documents
-disagree, this document follows the code and says so. Section 12 lists every such place.
+disagree, this document follows the code and says so. Those documents were corrected on
+2026-12-10; section 12.7 lists what was corrected and what is still out of date.
 
 Reading time is about 30 minutes; much of it is tables that can be scanned. Sections 1,
 2, 11 and 12 are the ones to read if you only have fifteen.
@@ -202,8 +203,8 @@ Versions are the ones pinned in the `package.json` files today.
 | Better Auth | 1.7.30 | Email and password sign-in, sessions in our own database | Clerk or Auth0 hold the user list and charge per user. Writing our own password handling is where mistakes are costly and invisible |
 | pg-boss | 12.41.0 | Background jobs | The queue lives in PostgreSQL, so there is no second service. BullMQ needs Redis. A timer inside the server loses jobs on restart |
 | TanStack Query | 5.108.7 | Fetching and caching in the browser | Also runs in React Native |
-| Tailwind CSS | 4.3.3 | Styling | Styles sit next to the markup; NativeWind eases a later port |
-| Charts | none | 30-day chart and net worth chart | Hand-built SVG, with the geometry in `apps/web/src/lib/chart.ts` so it can be unit-tested. The design doc names Recharts; it was never installed |
+| Tailwind CSS | 4.3.5 | Styling | Styles sit next to the markup; NativeWind eases a later port |
+| Charts | none | 30-day chart and net worth chart | Hand-built SVG, with the geometry in `apps/web/src/lib/chart.ts` so it can be unit-tested. Recharts was the first choice and was never installed |
 | Plaid | REST over `fetch`, no SDK | Banks and cards | Supports CIBC with an incremental sync endpoint and a free trial plan. Flinks, MX and Finicity are sold through enterprise contracts |
 | SnapTrade | REST over `fetch`, no SDK | Brokerages | Specialises in brokerages and supports Questrade and Wealthsimple, read-only. Plaid Investments is weak on Canadian brokerages |
 | Bank of Canada Valet API | public, no key | Daily USD/CAD rate | Official and free |
@@ -325,8 +326,7 @@ functions take it as a parameter.
 
 ## 5. Data model
 
-Schema: `packages/db/src/schema.ts`. Four migrations exist (`0000` to `0003`); the last one
-is uncommitted.
+Schema: `packages/db/src/schema.ts`. Four migrations exist (`0000` to `0003`).
 
 | Table | Holds | Important columns and constraints |
 |---|---|---|
@@ -816,9 +816,7 @@ per-address rate limit on the webhook routes.
 | API routes | Happy path, validation and wrong-user tests; a walk of every route file | `apps/web/src/server/api/routes.test.ts`, `connect.test.ts` |
 | Browser journey | Playwright against a real server and database | `apps/web/e2e/journey.spec.ts` |
 
-Counts as the docs state them: the night log records `pnpm check` passing with 639 tests
-(core 328, providers 120, db 72, web 119) after the second review. That figure predates the
-latest commit and the uncommitted work, and I did not re-run the suite for this document.
+Counts at the latest commit: 776 tests (core 378, providers 132, db 76, web 190).
 
 Tests force both adapters off, so they never call a real institution whatever is in `.env`.
 
@@ -846,7 +844,7 @@ fixers owning separate files (decision 57).
 | Design review (before code) | Gaps in the spec, settled in spec section 13 | Fingerprint de-duplication would duplicate on import-after-sync; sign conventions were unstated; pending transactions were undecided |
 | First code review | 33 reported, 30 confirmed, 3 rejected | An older statement overwrote the balance with a stale one. One old US-dollar transaction with no rate made Home fail permanently. The OFX parser re-scanned the file per transaction and could take minutes. "Covered" could sit above a negative spare when pay was due but not posted |
 | Second code review | 31 reported, 27 confirmed, 4 rejected | The Plaid adapter listed a changed transaction as both added and removed, and removals apply after additions, so every changed transaction would have been stored and then deleted. A unit test had locked the mistake in. SnapTrade disconnect called the wrong address. Reconnecting after a disconnect duplicated accounts. Plaid webhook keys were cached for ever |
-| Third code review | 12 findings | Being fixed now; uncommitted on `m11-iterate` |
+| Third code review | 12 findings | All fixed and committed on `m11-iterate` |
 
 The second-round Plaid finding is the best argument for the process: the tests passed, and
 were wrong in the same way as the code.
@@ -855,7 +853,7 @@ were wrong in the same way as the code.
 
 ## 11. Key design decisions
 
-The full log, numbered 1 to 57, is in
+The full log, numbered 1 to 68, is in
 [engineering design section 19](engineering-design.md#19-decision-log). These are the
 ones most worth being able to explain.
 
@@ -893,42 +891,49 @@ ones most worth being able to explain.
 | Area | State |
 |---|---|
 | Core logic: money, dates, rates, merchants, transfers, recurring detection, reconciliation, projection, headline, outlook, kept, usual pace, net worth | Built and unit-tested against hand-worked examples |
-| Database: schema, four migrations, token encryption, query layer with isolation tests | Built. Migration `0003` (history ranges) is uncommitted |
-| Sync engine, analysis, worker, exchange-rate job | Built and tested against a fake provider |
+| Database: schema, four migrations, token encryption, query layer with isolation tests | Built |
+| Sync engine, analysis, worker, exchange-rate job | Built and tested against a fake provider. The sync engine has also run against Plaid's sandbox (see below) |
 | Statement import (CIBC CSV, OFX, QFX) | Built and tested on synthetic files |
 | Sign-in and the API | Built. 25 session-protected routes and 2 webhook routes |
 | Web interface: Sign-in, Home, Recurring, regular charge detail, Transactions, Accounts, Net worth | Built on statement import, hand-entered accounts and the demo household |
-| Plaid adapter, connect flow, update mode, webhook verification | Written, unit-tested, and run against Plaid's sandbox (see below) |
-| SnapTrade adapter, portal flow, return page, webhook verification | Written and unit-tested. Partly run against the live service (see below) |
+| Plaid adapter, connect flow, update mode, webhook verification | Written, unit-tested, and run against Plaid's sandbox, both on its own and through the whole pipeline (see below) |
+| SnapTrade adapter, portal flow, return page, webhook verification | Written and unit-tested, on SnapTrade's current API. Partly run against the live service (see below) |
 | Demo household | A synthetic twelve-month Canadian household, generated from a fixed seed relative to today. Every name and figure is made up |
 | Phone app | Not started. The folder is reserved |
+
+Tests: 776 (core 378, providers 132, db 76, web 190).
 
 ### 12.2 What has met a real service, exactly
 
 | Thing | State on 2026-12-10 |
 |---|---|
-| Plaid sandbox | The adapter was run end to end with `apps/web/scripts/try-plaid-sandbox.ts`: connect, 14 accounts read, transactions synced, a second sync, update mode, removal. This is a script calling the adapter directly. It writes nothing to Warren's database and does not exercise the browser connect flow, the sync engine against Plaid, or a Plaid webhook |
-| SnapTrade live service | Request signing and user registration work (`apps/web/scripts/try-snaptrade.ts`). SnapTrade has retired the account and positions addresses the adapter uses (`/accounts`, `/accounts/{id}/positions`). The adapter is being moved to the current ones. No brokerage data has been fetched |
+| Plaid sandbox, adapter alone | Run end to end with `pnpm --filter @warren/web try:plaid` (`apps/web/scripts/try-plaid-sandbox.ts`): connect, accounts read, transactions synced, a second sync, update mode, removal. It calls the adapter directly and writes nothing to Warren's database |
+| Plaid sandbox, whole pipeline | Done and passed, with `pnpm --filter @warren/web try:plaid-sync` (`apps/web/scripts/try-plaid-sync.ts`). A throwaway user, a sandbox connection stored the way the app stores it, and the same sync the worker runs: 14 sandbox accounts, 394 transactions over two years, 15 recurring series, the projection computed, nothing duplicated on a second sync, and the cleanup verified. It does not exercise the browser connect flow or a Plaid webhook |
+| SnapTrade live service | Request signing and user registration work (`pnpm --filter @warren/web try:snaptrade`). Running it showed SnapTrade had retired the addresses the adapter first used; the adapter now uses the current ones (`/accounts/all`, `/accounts/{id}/positions/all`, `/accounts/{id}/balances/v2`, `DELETE /connection/{id}`). Accounts, holdings and cash have not been fetched from a real brokerage: that needs a connected one |
 | A real bank or brokerage | None connected. Plaid has only met sandbox data, which Plaid makes up |
 | A real CIBC statement | Not imported. The CSV parser is built from the documented layout and synthetic files |
 | Bank of Canada rates | A public, keyless API. Its parser is tested on a recorded response |
 | Webhooks from either provider | Not received. They need a public https address |
-| Connect buttons, Connections card and the brokerage return page in a browser | The night log records these as not seen, because they are hidden without keys. I found nothing newer |
+| Connect buttons, Connections card and the brokerage return page in a browser | Not recorded as seen. They are hidden without keys, and the trial scripts do not open a browser |
 | Hosting | None. Everything runs locally |
 
 ### 12.3 Against the definition of done
 
 The spec's definition of done has six points. Points 1 to 5 need the founder's real CIBC
-and Questrade connections and are not met. Point 6 (the suites pass) was true at the second
-review; the current working tree is mid-fix and I did not re-run it.
+and Questrade connections and are not met. Point 6 (the suites pass) holds at the latest
+commit: 776 tests.
 
 ### 12.4 Git state
 
-- 20 commits. Branch `m11-iterate`, one commit past the four from the overnight batch.
-- The working tree holds the third review's fixes, uncommitted: 41 modified files and six
-  new paths, including the two trial scripts, the `/today` route and migration `0003`.
-- The night log recorded `main` as four commits ahead of GitHub and not pushed. I did not
-  check the remote.
+- 22 commits. Branch `m11-iterate` has three commits beyond `main`:
+  1. "Second income in the sum, statement history that counts, and a way forward from
+     every broken connection"
+  2. "Fix the third review's findings; move SnapTrade to its current API; sandbox trial
+     scripts"
+  3. "Run the whole pipeline against Plaid's sandbox and fix what it showed"
+- The working tree is clean apart from this round of documentation edits.
+- `main` matches the local copy of `origin/main`. The three commits on `m11-iterate` are
+  not on `main`.
 
 ### 12.5 Known limits
 
@@ -943,11 +948,18 @@ review; the current working tree is mid-fix and I did not re-run it.
 | Brokerage transactions are not fetched | Balances and holdings only |
 | A holding with no price disappears until a price returns | |
 | A statement-only account holds back newer kept periods until a newer statement is imported | By design; the card says so |
-| Sorting on Recurring compares raw amounts across currencies | Noted in the night log; I did not check whether it has since been fixed |
-| The shortfall alert does not see early deposits | `analyse.ts` calls the projection without transactions, so the "deposit arrived ahead of its date" rule applies on Home but not to the alert raised after a sync. Found while writing this; it may already be among the third-round fixes |
-| Sessions are cookie-only | No bearer-token sign-in is configured yet, although the docs describe it as available for the phone app |
+| Sorting on Recurring compares raw amounts across currencies | Noted in the night log; not re-checked for this document |
+| Sessions are cookie-only | No bearer-token sign-in is configured. Sign-in for the phone app is future work, and the documents now say so |
 | No per-address rate limit on webhook routes | |
-| `.gitignore` covers `*.ofx`, `*.qfx` and `imports/` but not `*.csv` | A real CIBC CSV saved elsewhere in the repository would not be ignored |
+
+Shown by the Plaid sandbox run and still open:
+
+| Limit | Detail |
+|---|---|
+| A recurring refund can be taken for income | A refund that repeats is a regular inflow to the detector, and as income it can set payday |
+| Habitual fixed-amount purchases are detected as subscriptions | The same amount at the same merchant on a regular rhythm passes the detector, whether or not it is a subscription |
+| Transfer pairing was not exercised | The sandbox run did not exercise it, so pairing has still only met synthetic data |
+| A health savings account maps to plain savings | Warren has no account type or registered type for it |
 
 ### 12.6 Open questions
 
@@ -964,25 +976,38 @@ review; the current working tree is mid-fix and I did not re-run it.
 - Plaid's per-connection price in Canada, shown only during the production application.
 - The public product name needs a domain, app-store and trademark check.
 
-### 12.7 Where the existing documents are out of date
+### 12.7 Where the existing documents were out of date
+
+The README, the engineering design, the spec and the plan were corrected on 2026-12-10.
+Each row below was a place where they disagreed with the code, and what was done about it.
+Old passages were corrected in place or given a pointer to the later rule, not rewritten.
+
+| Document | Said | Now |
+|---|---|---|
+| README, "What works today" | Plaid "not yet run against Plaid's sandbox"; SnapTrade "not yet run against the live service" | Corrected. The three `try:` commands are in the run section |
+| Engineering design 4.1, 4.9 | Charts use Recharts | Corrected: hand-built SVG |
+| Engineering design decision 48 | A changed Plaid transaction is stored as remove-then-add | Corrected: updated in place by its id. Remove-then-add was the second review's most serious bug |
+| Engineering design 6.1; spec 5.1 | The `Provider` interface as first drafted | Updated to match `packages/providers/src/types.ts` |
+| Engineering design 7.3 and 9; spec 5.2, 6 and 8; plan M4 | Fingerprint de-duplication, a `fingerprint` column and index | Each passage points to spec 13.3; the column and index are gone from the table lists |
+| Engineering design 9; spec 6 | Ten tables | Seventeen, as in `schema.ts`: the ten, plus `sessions`, `auth_accounts`, `verifications`, `provider_users`, `history_ranges`, `set_asides` and `user_state`. The engineering design's diagram still draws the first ten and says so |
+| Spec 14.12, "Kept needs complete history" | That a fetched account's history runs to its balance date | Marked superseded by "History held" in the same section, which now names `history_ranges` |
+| Engineering design 13; spec 5.8; plan M7 | An Investments screen; no Recurring screen, charge page or brokerage return page | Corrected in both screen tables; the plan step carries a note |
+| Engineering design 4.7, 11 and 14; spec 4; plan (M6 changes) | Bearer tokens for the phone app; "a bearer-token test proves the API works without cookies" | All say sessions are cookie-only and that phone sign-in is future work |
+| Engineering design 15 | The Playwright journey connects in a sandbox | Corrected: it uses statement import |
+| Engineering design 16.3 | CI on every push: types, lint, tests | Corrected: pushes to `main` and pull requests; types, lint, tests and a production build |
+| Plan, tooling table | `plaid`, `react-plaid-link`, `snaptrade-typescript-sdk`, `recharts`, TypeScript 7 | Each marked not installed or not used, with a table of the commands that exist |
+| Plan M4, M8, M9, showcase track | `pnpm db:migrate`, `seed.ts`, `pnpm test:integration`, `pnpm demo`, README screenshots | Each carries a note with the real command. Screenshots are marked not done |
+| Plan, status table | M8 and M9 "not done: need keys" | Updated, with a row for the work after M10 |
+| Engineering design header | "Status: awaiting review" | Updated |
+| Engineering design decision log | Ended at 57 | Decisions 58 to 68 added |
+| Spec 13.11 | No `GET /today` | Added |
+
+Still out of date, left as history:
 
 | Document | Says | The code |
 |---|---|---|
-| README, "What works today" | Plaid is "not yet run against Plaid's sandbox"; SnapTrade "not yet run against the live service" | Plaid has run against the sandbox by script. SnapTrade signing and registration work; data fetch does not yet |
-| Engineering design 4.1, 4.9 | Charts use Recharts | Recharts is not a dependency. Charts are hand-built SVG |
-| Engineering design decision 48 | A changed Plaid transaction is stored as remove-then-add | It is updated in place by its id. Remove-then-add was the second review's most serious bug |
-| Engineering design 6.1; spec 5.1 | The `Provider` interface as first drafted | `beginConnect` takes an optional existing connection; `completeConnect` returns a `NewConnection`; the cursor may be null. `remove` and `verifyWebhook` sit on the concrete adapters |
-| Engineering design 7.3 and 9; spec 5.2, 6 and 8; plan M4 | Fingerprint de-duplication, a `fingerprint` column and index | Removed. Spec 13.3 is authoritative and matches the code. Some passages are marked superseded; the data-model tables are not |
-| Engineering design 9; spec 6 | Ten tables | Fifteen, adding `provider_users`, `set_asides`, `user_state`, `history_ranges` and the sign-in tables. The spec covers the first three in 13.10 and 14.10 |
-| Spec 14.12, "History complete through" and "Kept needs complete history" | One date per account; and, in the earlier bullet, that a fetched account's history runs to its balance date | History is a set of ranges with a start and an end (`history_ranges`, `history_from`). The balance date plays no part. No document mentions `history_ranges` |
-| Engineering design 13; spec 5.8 | An Investments screen | None. Holdings are on Accounts (spec 14.12 says so). The Recurring screen and charge detail page are missing from both tables |
-| Engineering design 4.7 and 11; spec 4; plan (M6 changes) | Bearer tokens for the phone app; "a bearer-token test proves the API works without cookies" | No bearer plugin is configured and no such test exists |
-| Engineering design 15 | The Playwright journey connects in a sandbox | It uses statement import |
-| Engineering design 16.3 | CI on every push: types, lint, tests | CI runs on pushes to `main` and on pull requests, and also runs a production build |
-| Plan, tooling table | `plaid`, `react-plaid-link`, `snaptrade-typescript-sdk`; Tailwind 4.3.5 | No SDKs are installed (decision 46). Tailwind is pinned at 4.3.3 |
-| Plan M4, showcase track | `pnpm db:migrate`, `seed.ts`, `pnpm demo`, README screenshots | Migrations run when the worker or a script starts. The demo command is `demo:seed`. There are no screenshots |
-| Plan, status table | M8 and M9 "not done: need keys" | Keys now exist; see 12.2 |
-| Engineering design header | "Status: awaiting review" | The system it describes is built |
+| Plan, milestones M0 to M10 | The tasks as first planned, including file names such as `merchant.ts`, `cashflow-alerts.ts` and `snapshots.ts` | Some files were named or split differently. Section 13.2 of this document is the map of the code |
+| Plan M0, step 8 | CI runs install, typecheck, lint and tests | It also runs a production build (engineering design 16.3) |
 
 ---
 
@@ -1009,6 +1034,7 @@ Sign in with `DEMO_EMAIL` and `DEMO_PASSWORD` from `.env`. Your own user is crea
 | `pnpm check` | Types, lint, all tests, production build. The database must be running |
 | `pnpm --filter @warren/web e2e` | The browser journey |
 | `pnpm --filter @warren/web try:plaid` | Runs the Plaid adapter against the sandbox. Refuses unless `PLAID_ENV=sandbox` |
+| `pnpm --filter @warren/web try:plaid-sync` | Runs the whole pipeline on sandbox data with a throwaway user: sync into the database, detection, projection. Cleans up after itself |
 | `pnpm --filter @warren/web try:snaptrade` | Checks signing and registration with a throwaway SnapTrade user |
 
 With the Plaid and SnapTrade keys blank, the connect buttons are hidden and Warren runs on

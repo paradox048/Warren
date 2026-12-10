@@ -70,16 +70,27 @@ pnpm check                             # types, lint, tests and a production bui
 pnpm --filter @warren/web e2e          # the browser journey; needs the database running
 ```
 
+With provider keys in `.env`, three trial scripts exercise the adapters against the real
+services. Each makes a throwaway connection or user and removes it again:
+
+```sh
+pnpm --filter @warren/web try:plaid        # the Plaid adapter against Plaid's sandbox; writes nothing to the database
+pnpm --filter @warren/web try:plaid-sync   # the whole pipeline on sandbox data: sync into the database, detection, projection
+pnpm --filter @warren/web try:snaptrade    # SnapTrade request signing and user registration
+```
+
+The two Plaid scripts refuse to run unless `PLAID_ENV` is `sandbox`.
+
 ## What works today
 
-| Area                                                        | State                                                                                                                                                              |
-| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Home, Recurring, Transactions, Accounts, Net worth          | Built, on statement import and hand-entered accounts                                                                                                               |
-| Statement import (CIBC CSV, OFX and QFX)                    | Built. Importing the same file twice adds nothing                                                                                                                  |
-| Recurring and transfer detection, projection, kept, what-if | Built and tested against hand-worked examples                                                                                                                      |
-| Plaid (banks and cards)                                     | Adapter, connect flow and verified webhooks are written and unit-tested against Plaid's documented responses. Not yet run against Plaid's sandbox: that needs keys |
-| SnapTrade (brokerages)                                      | The same: written and unit-tested, not yet run against the live service                                                                                            |
-| iPhone app                                                  | Not started. The API it will use is the one the web app already uses                                                                                               |
+| Area                                                        | State                                                                                                                                                                                                                                                                  |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Home, Recurring, Transactions, Accounts, Net worth          | Built, on statement import and hand-entered accounts                                                                                                                                                                                                                   |
+| Statement import (CIBC CSV, OFX and QFX)                    | Built. Importing the same file twice adds nothing                                                                                                                                                                                                                      |
+| Recurring and transfer detection, projection, kept, what-if | Built and tested against hand-worked examples                                                                                                                                                                                                                          |
+| Plaid (banks and cards)                                     | Adapter, connect flow and verified webhooks are written and unit-tested. The adapter and the whole pipeline (sync into the database, detection, projection) have been run against Plaid's sandbox with `try:plaid` and `try:plaid-sync`. No real bank is connected yet |
+| SnapTrade (brokerages)                                      | Written and unit-tested. Request signing and user registration are confirmed against the live service with `try:snaptrade`. Accounts, holdings and cash have not yet been fetched from a real brokerage                                                                |
+| iPhone app                                                  | Not started. The API it will use is the one the web app already uses                                                                                                                                                                                                   |
 
 With no provider keys in `.env`, the connect buttons are hidden and Warren runs on
 imported statements alone.

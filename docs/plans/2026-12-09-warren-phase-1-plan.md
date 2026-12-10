@@ -54,7 +54,7 @@ Checked on this machine and against the npm registry on 2026-12-09.
 
 | Package | Latest at time of writing |
 |---|---|
-| typescript | 7.0.2 |
+| typescript | 7.0.2. Not used: pinned at 6.0.3, because typescript-eslint does not support 7.0 yet |
 | next | 16.5.1 |
 | react | 19.3.1 |
 | zod | 4.6.7 |
@@ -64,14 +64,33 @@ Checked on this machine and against the npm registry on 2026-12-09.
 | pg-boss | 12.41.0 (needs Node 22.12 or later) |
 | @tanstack/react-query | 5.108.7 |
 | tailwindcss | 4.3.5 |
-| recharts | 3.11.3 |
+| recharts | 3.11.3. Not installed: charts are hand-built SVG (`apps/web/src/lib/chart.ts`) |
 | vitest | 5.1.2 |
 | @playwright/test | 1.65.2 |
-| plaid | 52.0.0 |
-| react-plaid-link | 5.0.0 |
-| snaptrade-typescript-sdk | 13.4.22 |
+| plaid | 52.0.0. Not installed: Plaid is called over plain HTTPS (engineering design, decision 46) |
+| react-plaid-link | 5.0.0. Not installed |
+| snaptrade-typescript-sdk | 13.4.22. Not installed: SnapTrade is called over plain HTTPS |
 
 Exact versions are pinned in `package.json` when each package is first added.
+
+The commands that exist, from the `package.json` files:
+
+| Command | What it does |
+|---|---|
+| `pnpm dev`, `pnpm build` | The web app, in development or as a production build |
+| `pnpm test`, `pnpm typecheck`, `pnpm lint` | Run in every package |
+| `pnpm check` | Types, lint, tests, then a production build |
+| `pnpm format`, `pnpm format:check` | Prettier |
+| `pnpm db:up`, `pnpm db:down` | PostgreSQL in Docker |
+| `pnpm worker` | The background worker. It applies database migrations when it starts |
+| `pnpm user:create <email>` | Creates a user |
+| `pnpm demo:seed` | Creates the synthetic demo household. It also applies migrations |
+| `pnpm --filter @warren/web e2e` | The Playwright journey |
+| `pnpm --filter @warren/web try:plaid`, `try:plaid-sync`, `try:snaptrade` | Trial scripts against Plaid's sandbox and the live SnapTrade service |
+
+There is no `pnpm db:migrate`, `pnpm demo` or `pnpm test:integration`, and no
+`seed.ts`. Where a milestone below names one of them, a note gives the real
+command.
 
 **Rule for every milestone:** several of these are newer major versions than
 the design doc's reasoning was based on. Before using a library's API, read
@@ -234,8 +253,11 @@ is proven without a database or a network.
    `recurring_price_changes`, `alerts`, `fx_rates`. Money columns are
    `bigint` minor units plus a `char(3)` currency. Indexes on
    `(account_id, date)`, `(account_id, fingerprint)` and
-   `(account_id, provider_id)`.
+   `(account_id, provider_id)`. *The fingerprint column and index were never
+   built: superseded by spec 13.3. The real table list is in spec section 6.*
 2. Drizzle migration setup and the first migration; `pnpm db:migrate`.
+   *As built there is no `db:migrate` command: migrations are applied when the
+   worker or a script (`demo:seed`, `user:create`) starts.*
 3. `crypto.ts`: `encryptToken` and `decryptToken` using AES-256-GCM with the
    key from `TOKEN_ENCRYPTION_KEY`. *Tests:* round trip; tampered ciphertext
    fails; missing key fails loudly at start-up.
@@ -245,10 +267,12 @@ is proven without a database or a network.
    `recurring.ts`, `snapshots.ts`, `alerts.ts`, `fx.ts`.
 5. Test harness that runs against the Docker PostgreSQL, with each test in a
    rolled-back transaction.
-   *Tests:* de-duplication by provider id; by fingerprint; two identical
+   *Tests:* de-duplication by provider id; by fingerprint (superseded by spec
+   13.3: by amount and date across sources); two identical
    same-day charges both kept; **for every query function, user B cannot see
    or change user A's rows.**
 6. `seed.ts`: loads the synthetic twelve-month user from M2 for development.
+   *As built: `apps/web/scripts/seed-demo.ts`, run with `pnpm demo:seed`.*
 
 **Done when:** migrations apply to an empty database, the seed loads, and the
 isolation tests pass.
@@ -339,7 +363,8 @@ registered route and fails if any lacks a session check.
    mark cancelled.
 6. **Transactions:** searchable, filterable list with transfer and recurring
    markers.
-7. **Investments:** holdings per account.
+7. **Investments:** holdings per account. *Not built as a screen: holdings
+   are shown on Accounts (spec 14.12).*
 8. **Net worth:** history chart and breakdown.
 9. Playwright journey: sign in, import a statement, see the covered headline
    and the spare figure, answer a review question and see the sum change, set
@@ -371,7 +396,9 @@ through every screen on seeded data.
    plain-language reason.
 7. Sandbox integration tests, run with `pnpm test:integration`: connect a
    sandbox institution, sync, re-sync with no duplicates, simulate a login
-   error and see `needs_reconnect`.
+   error and see `needs_reconnect`. *As built there is no `test:integration`
+   command: the sandbox runs are the trial scripts
+   `pnpm --filter @warren/web try:plaid` and `try:plaid-sync`.*
 
 **Done when:** a sandbox bank can be connected through the interface and its
 transactions appear on the home screen.
@@ -393,7 +420,9 @@ transactions appear on the home screen.
    currencies. *Unit tests on recorded responses.*
 4. Webhook route with signature verification.
 5. Web: brokerage option in the add-connection flow; reconnect.
-6. Integration tests against SnapTrade's test environment.
+6. Integration tests against SnapTrade's test environment. *As built: the
+   trial script `pnpm --filter @warren/web try:snaptrade`, against the live
+   service.*
 
 **Done when:** a test brokerage connection shows balances and holdings, and
 its value appears in net worth.
@@ -440,8 +469,8 @@ milestones above.
 |---|---|
 | M0 | README opens with what Warren is, the problem it solves and a link to the engineering design. CI status badge. |
 | M4 | The synthetic twelve-month user becomes a named demo dataset, with realistic Canadian merchants and no real data. |
-| M7 | Demo mode: `pnpm demo` starts the app signed in as the demo user with no provider keys needed, so a reviewer can run it in one command. |
-| M7 | Screenshots of the home screen, a recurring series and net worth, taken from demo data, added to the README. |
+| M7 | Demo mode: `pnpm demo` starts the app signed in as the demo user with no provider keys needed, so a reviewer can run it in one command. As built: `pnpm demo:seed` creates the demo household, then `pnpm dev`; the reviewer signs in with `DEMO_EMAIL` and `DEMO_PASSWORD` from `.env`. There is no `pnpm demo` |
+| M7 | Screenshots of the home screen, a recurring series and net worth, taken from demo data, added to the README. Not done: the README has no screenshots yet |
 | M10 | README sections on architecture (the diagram from the design doc), the detection approach, testing, and what was learned from real data. |
 | After M10 | Optional hosted demo running on demo data only, with no bank connections enabled. |
 
@@ -466,7 +495,7 @@ settled in spec section 13. Their effect on this plan:
 | M3 | Boundary rules follow spec 13.8. The "USD charge on a CAD account" test becomes "a series on a USD account, converted at the latest rate". |
 | M4 | Sign-in tables are created here, not in M6. Schema follows spec 13.10. De-duplication follows spec 13.3, with a test where the synced and imported descriptions and dates differ. |
 | M5 | The import adapter exposes `parse(bytes)`; import takes a balance and as-of date (spec 13.4). Disconnect keeps data (13.5). Failure handling follows 13.9. Jobs run from a separate `pnpm worker` entry point with a catch-up sync on start (13.12). |
-| M6 | Route additions from spec 13.11. A bearer-token test proves the API works without cookies. |
+| M6 | Route additions from spec 13.11. A bearer-token test proves the API works without cookies. Not done: sessions are cookie-only in the code, no bearer plugin is configured and no such test exists. Sign-in for the phone app is future work. |
 | M7 | The end-to-end journey uses statement import, which needs no provider keys. |
 
 Additional steps that need the founder:
@@ -523,11 +552,10 @@ Order of work from here: M3b and M4b, then M5, M6, M7 as before.
 |---|---|
 | M0 to M6 | Done |
 | M7 | Done. The browser journey passes. Holdings are shown on Accounts, so there is no separate Investments screen. "Refresh now" is on each connection, so it appears once a provider is connected |
-| M8 Plaid | Adapter, routes, webhook verification and interface written, with unit tests on documented response shapes. **Not done:** step 7, the sandbox tests, which need keys |
-| M9 SnapTrade | The same. **Not done:** step 6, tests against the live service, which need keys |
+| M8 Plaid | Adapter, routes, webhook verification and interface written and unit-tested. Verified against Plaid's sandbox: the adapter with `try:plaid`, and the whole pipeline (sync into the database, detection, projection, re-sync with nothing duplicated, cleanup) with `try:plaid-sync`. **Not done:** the connect flow in a browser, a received webhook, and a real bank |
+| M9 SnapTrade | Adapter, routes, webhook verification and interface written and unit-tested. Request signing and user registration verified against the live service with `try:snaptrade`. **Not done:** fetching accounts, holdings and cash, which awaits a connected brokerage |
 | M10 | Step 4 (security pass) and step 5 (docs) done. Steps 1 to 3 need real accounts |
+| After M10 (branch `m11-iterate`) | Second income counted in spare as its own term. History ranges: accounts record the stretches of days their history is complete for. Fallbacks for every broken connection (sign in again, or import a statement). Third review: 12 findings, all fixed. Follow-up syncs 20 seconds, 90 seconds and 10 minutes after connecting. SnapTrade moved to its current API. Trial scripts for both providers |
 
-What is left needs the founder: the developer accounts and keys, a tunnel address for
-webhooks, and the real CIBC and Questrade connections. With keys in `.env`, the first
-thing to do is connect a sandbox institution and compare what Warren stores with what
-the adapters' unit tests assume.
+What is left needs the founder: a tunnel address for webhooks, and the real CIBC and
+Questrade connections. The keys now exist and the sandbox comparison has been run.
