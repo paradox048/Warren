@@ -4,9 +4,9 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Suspense, useEffect, type ReactNode } from "react";
-import { api, fetchSession, keys, signOut } from "@/lib/api";
+import { api, keys, signOut, type SessionUser } from "@/lib/api";
 import { plural } from "@/lib/format";
-import { cx } from "./ui";
+import { Button, cx } from "./ui";
 
 const NAV = [
   { href: "/", label: "Home" },
@@ -19,10 +19,25 @@ const NAV = [
 /** Addresses used only for the synthetic household. */
 const isDemo = (email: string) => email.endsWith("@warren.test");
 
+/**
+ * Who is signed in, or null when the server says nobody is. Only that answer (a reply
+ * with no user, or a 401) means signed out. A server fault, a rate limit or a dropped
+ * connection throws instead: the cookie may be perfectly good, so whoever was signed in
+ * stays on screen and nobody is sent to sign in again.
+ */
+async function checkSession(): Promise<SessionUser | null> {
+  const response = await fetch("/api/auth/get-session", { credentials: "include" });
+  if (response.status === 401) return null;
+  if (!response.ok) throw new Error(`Session check failed with status ${response.status}`);
+  // A reply that cannot be read is a fault too, not an answer.
+  const body = (await response.json()) as { user?: SessionUser } | null;
+  return body?.user ? { email: body.user.email, name: body.user.name } : null;
+}
+
 export function AppShell({ children }: { children: ReactNode }) {
   const router = useRouter();
   const queryClient = useQueryClient();
-  const session = useQuery({ queryKey: keys.session, queryFn: fetchSession, staleTime: 60_000 });
+  const session = useQuery({ queryKey: keys.session, queryFn: checkSession, staleTime: 60_000 });
   const signedIn = Boolean(session.data);
   const accounts = useQuery({
     queryKey: keys.accounts,
@@ -96,11 +111,14 @@ export function AppShell({ children }: { children: ReactNode }) {
       <main className="box-border min-w-0 flex-[999_1_560px] px-8 pt-10 pb-16 max-sm:px-4">
         {/* The page is always rendered, so the server can send its shell, but it stays
             out of sight until Warren knows who is signed in. */}
-        {user ? null : (
+        {user ? null : session.isError && !session.isFetching ? (
+          <div role="alert" className="flex flex-col items-start gap-3 py-10">
+            <p className="m-0">Warren could not reach the server.</p>
+            <Button onClick={() => void session.refetch()}>Try again</Button>
+          </div>
+        ) : (
           <p role="status" className="m-0 py-10 text-muted">
-            {session.isError
-              ? "Warren could not reach the server. Reload to try again."
-              : "Loading…"}
+            Loading…
           </p>
         )}
         <div hidden={!user} className={cx("max-w-[1080px] flex-col gap-6", user && "flex")}>

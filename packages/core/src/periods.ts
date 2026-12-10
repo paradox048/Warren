@@ -62,10 +62,12 @@ interface Prepared {
 
 /**
  * The days every spending account's history covers (spec 14.4). An account's history
- * runs from its first transaction to its last transaction or to the date of its
- * balance, whichever is later: a balance dated after the last transaction says the
- * account was looked at then and had nothing new. An account with no transactions
- * covers nothing.
+ * runs from its first transaction to its last. For an account fed by a connection it
+ * runs on to the date of its balance when that is later: the provider looked at the
+ * account then and had nothing new. A balance typed in by hand, or read from a
+ * statement, says nothing about which transactions Warren holds, so for an account
+ * with no connection the last transaction is as far as it goes. An account with no
+ * transactions covers nothing.
  */
 function coverage(
   accounts: readonly Account[],
@@ -89,7 +91,9 @@ function coverage(
     const span = spans.get(account.id);
     if (span === undefined) return null;
     const last =
-      account.balanceAsOf !== null && account.balanceAsOf > span.last
+      account.connectionId !== null &&
+      account.balanceAsOf !== null &&
+      account.balanceAsOf > span.last
         ? account.balanceAsOf
         : span.last;
     if (from === null || span.first > from) from = span.first;
@@ -157,7 +161,10 @@ function completedPeriods(prepared: Prepared): { start: IsoDate; end: IsoDate }[
 /**
  * What each completed pay period ended up with: everything that came into the spending
  * accounts minus everything that went out, regular savings included. Oldest first, at
- * most six. Empty when there is no regular income or not enough history.
+ * most six. Empty when there is no regular income or not enough history. The newest one
+ * returned is not always the period that has just ended: when an account's history stops
+ * early, later periods are left out. Callers must name a period by its dates unless its
+ * `end` is the date of the latest pay.
  */
 export function keptByPeriod(input: PeriodInput): KeptPeriod[] {
   const prepared = prepare(input);
@@ -187,7 +194,9 @@ export interface UsualPace {
 /**
  * How this pay period's day-to-day spending compares with the same point in recent ones.
  * Day-to-day spending is money out that is neither a transfer nor a recurring charge.
- * Null when there are fewer than three completed periods to compare with.
+ * Null when there are fewer than three completed periods to compare with, or when the
+ * most recent completed period is not one of them because an account's history stops
+ * short of it.
  */
 export function usualPace(input: PeriodInput): UsualPace | null {
   const prepared = prepare(input);
@@ -195,6 +204,9 @@ export function usualPace(input: PeriodInput): UsualPace | null {
   if (periodStart === undefined) return null;
   const periods = completedPeriods(prepared);
   if (periods.length < MIN_PERIODS_FOR_PACE) return null;
+  // When the period that has just ended is not covered, this one is not either: some
+  // account's spending is missing from it, and old periods are no fair comparison.
+  if (periods.at(-1)?.end !== periodStart) return null;
 
   const offset = daysBetween(periodStart, input.today);
   const spentBetween = (from: IsoDate, through: IsoDate) =>

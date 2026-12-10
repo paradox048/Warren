@@ -156,6 +156,126 @@ describe("connecting an institution", () => {
   );
 
   test(
+    "finishing the same sign-in twice returns the one connection and refreshes its token",
+    apiTest(async (t) => {
+      let token = "access-test-1";
+      scripted({
+        completeConnect: () =>
+          Promise.resolve({
+            institution: "Maple Brokerage",
+            providerItemId: "auth-1",
+            accessToken: token,
+          }),
+      });
+      const finish = () =>
+        t.call(completeRoute.POST, "POST", "/connections/complete", {
+          json: { provider: "plaid", payload: { authorizationId: "auth-1" } },
+        });
+      const first = await finish();
+      expect(first.status).toBe(201);
+
+      token = "access-test-2";
+      const second = await finish();
+      expect(second.status).toBe(201);
+      expect(second.body.connection.id).toBe(first.body.connection.id);
+      expect(JSON.stringify(second.body)).not.toContain("access-test");
+      expect(await listConnections(t.db, t.alice)).toHaveLength(1);
+      const stored = await getConnectionForSync(t.db, t.alice, first.body.connection.id);
+      expect(decryptToken(stored?.accessTokenEnc as string, KEY)).toBe("access-test-2");
+      expect(t.queued).toHaveLength(2);
+    }),
+  );
+
+  test(
+    "a sign-in again that lost track of its connection repairs it instead of failing",
+    apiTest(async (t) => {
+      scripted();
+      const { encryptToken, recordSyncFailure } = await import("@warren/db");
+      const connection = await createConnection(t.db, t.alice, {
+        provider: "plaid",
+        institution: "Maple Bank",
+        providerItemId: "item-1",
+        accessTokenEnc: encryptToken("access-old", KEY),
+      });
+      await recordSyncFailure(t.db, t.alice, connection.id, {
+        kind: "auth",
+        code: "X",
+        reason: "x",
+      });
+      // No connectionId: the browser came back in another tab.
+      const done = await t.call(completeRoute.POST, "POST", "/connections/complete", {
+        json: { provider: "plaid", payload: {} },
+      });
+      expect(done.status).toBe(201);
+      expect(done.body.connection).toMatchObject({ id: connection.id, status: "healthy" });
+      expect(await listConnections(t.db, t.alice)).toHaveLength(1);
+    }),
+  );
+
+  test(
+    "a sign-in that is already someone else's connection, or another of one's own, is a clear 409",
+    apiTest(async (t) => {
+      scripted();
+      const theirs = await createConnection(t.db, t.mallory, {
+        provider: "plaid",
+        institution: "Maple Bank",
+        providerItemId: "item-1",
+        accessTokenEnc: "sealed-theirs",
+      });
+      const taken = await t.call(completeRoute.POST, "POST", "/connections/complete", {
+        json: { provider: "plaid", payload: {} },
+      });
+      expect(taken).toMatchObject({ status: 409, body: { error: { code: "conflict" } } });
+      expect(await listConnections(t.db, t.alice)).toEqual([]);
+      expect(t.queued).toEqual([]);
+
+      // The same through a sign-in again to a connection of one's own.
+      const mine = await createConnection(t.db, t.alice, {
+        provider: "plaid",
+        institution: "Maple Bank",
+        providerItemId: "item-0",
+        accessTokenEnc: "sealed-mine",
+      });
+      const moved = await t.call(completeRoute.POST, "POST", "/connections/complete", {
+        json: { provider: "plaid", connectionId: mine.id, payload: {} },
+      });
+      expect(moved.status).toBe(409);
+      expect(await getConnectionForSync(t.db, t.alice, mine.id)).toMatchObject({
+        providerItemId: "item-0",
+        accessTokenEnc: "sealed-mine",
+      });
+
+      // And when the item is on another connection of the same user.
+      scripted({
+        completeConnect: () =>
+          Promise.resolve({
+            institution: "Maple Bank",
+            providerItemId: "item-0",
+            accessToken: "access-test-1",
+          }),
+      });
+      const other = await createConnection(t.db, t.alice, {
+        provider: "plaid",
+        institution: "Maple Bank",
+        providerItemId: "item-9",
+        accessTokenEnc: "sealed-other",
+      });
+      const crossed = await t.call(completeRoute.POST, "POST", "/connections/complete", {
+        json: { provider: "plaid", connectionId: other.id, payload: {} },
+      });
+      expect(crossed.status).toBe(409);
+      expect(await getConnectionForSync(t.db, t.alice, other.id)).toMatchObject({
+        providerItemId: "item-9",
+        accessTokenEnc: "sealed-other",
+      });
+      expect(await getConnectionForSync(t.db, t.mallory, theirs.id)).toMatchObject({
+        accessTokenEnc: "sealed-theirs",
+      });
+      expect(t.queued).toEqual([]);
+    }),
+  );
+
+  test(
     "nobody can sign in to, or finish, someone else's connection",
     apiTest(async (t) => {
       const seen = scripted();

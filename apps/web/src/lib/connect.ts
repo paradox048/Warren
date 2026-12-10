@@ -42,8 +42,9 @@ function loadPlaid(): Promise<PlaidLink> {
 export type ConnectOutcome = "connected" | "cancelled";
 
 /**
- * Opens the bank's own sign-in (through Plaid) and finishes the connection. Warren
- * never sees the bank password: it is typed into Plaid's window, not Warren's.
+ * Opens Plaid's sign-in window and finishes the connection. Warren never sees or
+ * stores the bank password: it is typed into Plaid's window (or the bank's own page,
+ * where the bank offers one), not Warren's.
  * Pass `connectionId` to sign in again to an existing connection.
  */
 export async function connectBank(connectionId?: string): Promise<ConnectOutcome> {
@@ -78,7 +79,7 @@ export async function connectBank(connectionId?: string): Promise<ConnectOutcome
 
 const RECONNECTING = "warren.reconnecting";
 
-/** Sends the browser to the brokerage's own sign-in (through SnapTrade). It comes back to /accounts/connected. */
+/** Sends the browser to SnapTrade's brokerage sign-in. It comes back to /accounts/connected. */
 export async function connectBrokerage(connectionId?: string): Promise<void> {
   const { session } = await api.connections.begin({
     provider: "snaptrade",
@@ -86,7 +87,9 @@ export async function connectBrokerage(connectionId?: string): Promise<void> {
   });
   if (session.kind !== "redirect" || !session.value)
     throw new Error("The brokerage sign-in could not start.");
-  // Remembered for the return trip, so a reconnect repairs the same connection.
+  // Remembered for the return trip, so a reconnect that is handed a new authorization
+  // repairs the same connection. Only a hint: when it is lost (another tab, storage
+  // off), the server still recognises an authorization it already holds.
   if (connectionId) sessionStorage.setItem(RECONNECTING, connectionId);
   else sessionStorage.removeItem(RECONNECTING);
   window.location.assign(session.value);

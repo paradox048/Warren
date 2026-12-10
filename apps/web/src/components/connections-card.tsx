@@ -146,8 +146,8 @@ export function ConnectionsCard({ today }: { today: IsoDate | undefined }) {
       <H2>Connections</H2>
       <p className="m-0 max-w-[62ch] text-muted">
         A connection fetches balances and transactions for you. It is read-only: Warren cannot move
-        money, and you sign in on the institution&rsquo;s own page, so Warren never sees your
-        password.
+        money. You sign in through Plaid (banks) or SnapTrade (brokerages), so Warren never sees or
+        stores your password.
       </p>
       {rows.length > 0 ? <ul className="m-0 list-none p-0">{rows.map(row)}</ul> : null}
       {canBank || canBrokerage ? (

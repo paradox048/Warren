@@ -53,6 +53,27 @@ const MAX_RESTARTS = 3;
 /** A runaway guard: 500 pages of 500 is far beyond two years of anyone's banking. */
 const MAX_PAGES = 500;
 
+/** Codes that mean Plaid no longer has the connection at all, so it can only be made anew. */
+const ITEM_GONE = new Set(["ITEM_NOT_FOUND", "INVALID_ACCESS_TOKEN"]);
+
+/** What a Plaid-Verification header may be, at most. A real one is a few hundred characters. */
+const MAX_WEBHOOK_HEADER = 4096;
+/** Plaid's key ids are UUIDs. Anything that is not a short plain id is never looked up. */
+const KEY_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$/;
+/** An ES256 signature is two 32-byte numbers. */
+const SIGNATURE_BYTES = 64;
+/** How long a fetched signing key is trusted before Plaid is asked about it again. */
+const KEY_LIFETIME_MS = 15 * 60 * 1000;
+/** How long a key id Plaid did not vouch for is refused without asking again. */
+const UNKNOWN_KEY_LIFETIME_MS = 5 * 60 * 1000;
+/** How long to wait before asking again about a known key whose refresh failed. */
+const KEY_RETRY_MS = 60 * 1000;
+/** Plaid uses one or two keys at a time, so this is generous. */
+const MAX_CACHED_KEYS = 32;
+/** How many key ids not seen before may be looked up in one window. */
+const MAX_NEW_KEY_LOOKUPS = 5;
+const NEW_KEY_WINDOW_MS = 60 * 1000;
+
 /** Codes that mean the user has to sign in at the institution again. */
 const NEEDS_SIGN_IN = new Set([
   "ITEM_LOGIN_REQUIRED",
@@ -116,6 +137,7 @@ interface PlaidAccount {
   readonly balances: {
     readonly available?: number | null;
     readonly current?: number | null;
+    readonly limit?: number | null;
     readonly iso_currency_code?: string | null;
     readonly unofficial_currency_code?: string | null;
   };
@@ -183,10 +205,39 @@ export function mapPlaidAccountType(
 /** A decimal amount from Plaid as whole cents. */
 const toCents = (amount: number) => Math.round(amount * 100);
 
+const isAmount = (value: number | null | undefined): value is number =>
+  typeof value === "number" && Number.isFinite(value);
+
+/**
+ * The figure Plaid gives for an account, or null when it gives none that means "balance".
+ * `available` is spendable money for a deposit account, so it can stand in for a missing
+ * `current` there. For a card it is the credit left, not what is owed, so what is owed is
+ * worked out from the limit instead. It is never used for a loan or an investment.
+ */
+function plaidBalance(account: PlaidAccount, type: AccountType): number | null {
+  const { current, available, limit } = account.balances;
+  if (isAmount(current)) return current;
+  if (type === "chequing" || type === "savings") return isAmount(available) ? available : null;
+  if (type === "credit" && isAmount(limit) && isAmount(available)) return limit - available;
+  return null;
+}
+
+/**
+ * Null for a kind of account Warren does not track. Throws a temporary ProviderError when
+ * Plaid sent no usable balance: a made-up zero, or credit left shown as debt, would be
+ * worse than keeping yesterday's figure and trying again.
+ */
 export function mapPlaidAccount(account: PlaidAccount, today: IsoDate): RawAccount | null {
   const mapped = mapPlaidAccountType(account.type, account.subtype);
   if (!mapped) return null;
-  const amount = account.balances.current ?? account.balances.available ?? 0;
+  const amount = plaidBalance(account, mapped.type);
+  if (amount === null) {
+    throw new ProviderError(
+      "temporary",
+      "BALANCE_UNAVAILABLE",
+      "Your bank did not send a balance for one of your accounts. Warren will try again.",
+    );
+  }
   // Plaid reports what is owed as a positive number; Warren stores a debt as negative.
   const owed = mapped.type === "credit" || mapped.type === "loan";
   return {
@@ -266,8 +317,89 @@ export function createPlaidProvider(config: PlaidConfig): PlaidProvider {
       options: { include_original_description: true },
     });
 
-  // Keys Plaid signs webhooks with, by id. They rotate rarely.
-  const keys = new Map<string, JsonWebKey & { expired_at?: number | null }>();
+  type WebhookKey = JsonWebKey & { expired_at?: number | null };
+  interface CachedKey {
+    /** Null when Plaid did not vouch for the id. */
+    readonly key: WebhookKey | null;
+    /** Until when this answer is used without asking Plaid again. */
+    readonly freshUntil: number;
+    /** Set when a refresh failed: the key is not trusted and not asked about until then. */
+    readonly retryAt?: number;
+  }
+  // Keys Plaid signs webhooks with, by id. Each is held for a short time only, so a key
+  // Plaid retires stops being trusted, and the map is capped so strangers cannot grow it.
+  const keyCache = new Map<string, CachedKey>();
+  const keyLookups = new Map<string, Promise<WebhookKey | null>>();
+  let newKeyWindow = { start: 0, count: 0 };
+
+  function remember(kid: string, entry: CachedKey): void {
+    keyCache.delete(kid);
+    if (keyCache.size >= MAX_CACHED_KEYS) {
+      // Refused ids go first, so a flood of made-up ids does not push out a real key.
+      let evict: string | undefined;
+      for (const [id, cached] of keyCache) {
+        evict ??= id;
+        if (cached.key === null) {
+          evict = id;
+          break;
+        }
+      }
+      if (evict !== undefined) keyCache.delete(evict);
+    }
+    keyCache.set(kid, entry);
+  }
+
+  /** Whether one more key id that has never been vouched for may be looked up now. */
+  function mayLookUpNewKey(nowMs: number): boolean {
+    const elapsed = nowMs - newKeyWindow.start;
+    if (elapsed < 0 || elapsed >= NEW_KEY_WINDOW_MS) newKeyWindow = { start: nowMs, count: 0 };
+    if (newKeyWindow.count >= MAX_NEW_KEY_LOOKUPS) return false;
+    newKeyWindow.count += 1;
+    return true;
+  }
+
+  /**
+   * The signing key for an id, or null when it cannot be trusted right now. The id comes
+   * from a header nobody has proved yet, so the number of requests this can cause is
+   * bounded: answers are remembered (refusals too) and new ids are rationed.
+   */
+  async function webhookKey(kid: string, nowMs: number): Promise<WebhookKey | null> {
+    const cached = keyCache.get(kid);
+    if (cached) {
+      if (nowMs < cached.freshUntil) return cached.key;
+      if (cached.retryAt !== undefined && nowMs < cached.retryAt) return null;
+    }
+    const pending = keyLookups.get(kid);
+    if (pending) return pending;
+    // A key Plaid vouched for before is refreshed outside the ration, so a flood of
+    // made-up ids cannot stop genuine webhooks from being checked.
+    const known = cached?.key ?? null;
+    if (known === null && !mayLookUpNewKey(nowMs)) return null;
+
+    const lookup = post<{ key?: WebhookKey | null }>("/webhook_verification_key/get", {
+      key_id: kid,
+    })
+      .then((result): WebhookKey | null => {
+        const key = result.key;
+        if (typeof key !== "object" || key === null) throw new Error("no key");
+        remember(kid, { key, freshUntil: nowMs + KEY_LIFETIME_MS });
+        return key;
+      })
+      .catch((): null => {
+        remember(
+          kid,
+          known === null
+            ? { key: null, freshUntil: nowMs + UNKNOWN_KEY_LIFETIME_MS }
+            : { key: known, freshUntil: 0, retryAt: nowMs + KEY_RETRY_MS },
+        );
+        return null;
+      })
+      .finally(() => {
+        keyLookups.delete(kid);
+      });
+    keyLookups.set(kid, lookup);
+    return lookup;
+  }
 
   return {
     id: "plaid",
@@ -281,18 +413,25 @@ export function createPlaidProvider(config: PlaidConfig): PlaidProvider {
         user: { client_user_id: userId },
         ...(config.redirectUri ? { redirect_uri: config.redirectUri } : {}),
       };
-      const result = await post<{ link_token: string }>(
-        "/link/token/create",
-        existing?.accessToken
-          ? // Update mode: the same connection, signed in again. No products are named.
-            { ...common, access_token: existing.accessToken }
-          : {
-              ...common,
-              products: ["transactions"],
-              transactions: { days_requested: DAYS_REQUESTED },
-              ...(config.webhookUrl ? { webhook: config.webhookUrl } : {}),
-            },
-      );
+      const create = (body: Record<string, unknown>) =>
+        post<{ link_token: string }>("/link/token/create", body);
+      if (existing?.accessToken) {
+        try {
+          // Update mode: the same connection, signed in again. No products are named.
+          const result = await create({ ...common, access_token: existing.accessToken });
+          return { kind: "link_token", value: result.link_token };
+        } catch (error) {
+          // Plaid no longer has this connection, so there is nothing to sign in to again.
+          // The user connects anew instead; completeConnect then hands back a new token.
+          if (!(error instanceof ProviderError) || !ITEM_GONE.has(error.code)) throw error;
+        }
+      }
+      const result = await create({
+        ...common,
+        products: ["transactions"],
+        transactions: { days_requested: DAYS_REQUESTED },
+        ...(config.webhookUrl ? { webhook: config.webhookUrl } : {}),
+      });
       return { kind: "link_token", value: result.link_token };
     },
 
@@ -356,14 +495,21 @@ export function createPlaidProvider(config: PlaidConfig): PlaidProvider {
               });
             }
             for (const t of [...page.added, ...page.modified]) {
-              // A changed transaction replaces what was stored: remove it, then add it.
-              removed.set(t.transaction_id, {
-                providerAccountId: t.account_id,
-                providerId: t.transaction_id,
-              });
-              // Pending charges change or vanish; Warren counts money only once it posts.
-              if (t.pending) latest.delete(t.transaction_id);
-              else latest.set(t.transaction_id, mapPlaidTransaction(t));
+              if (t.pending) {
+                // Pending charges change or vanish; Warren counts money only once it
+                // posts. One that was posted and went back to pending must go.
+                latest.delete(t.transaction_id);
+                removed.set(t.transaction_id, {
+                  providerAccountId: t.account_id,
+                  providerId: t.transaction_id,
+                });
+              } else {
+                // A posted transaction is stored or updated in place by its id. It must
+                // never also be listed as removed: removals are applied after additions,
+                // so it would be deleted again.
+                latest.set(t.transaction_id, mapPlaidTransaction(t));
+                removed.delete(t.transaction_id);
+              }
             }
             at = page.next_cursor || at;
             if (!page.has_more) break;
@@ -400,43 +546,43 @@ export function createPlaidProvider(config: PlaidConfig): PlaidProvider {
       now: Date = new Date(),
     ): Promise<boolean> {
       try {
-        const [head, payload, signature] = (header ?? "").split(".");
+        if (!header || header.length > MAX_WEBHOOK_HEADER) return false;
+        const parts = header.split(".");
+        if (parts.length !== 3) return false;
+        const [head, payload, signature] = parts;
         if (!head || !payload || !signature) return false;
         const decode = (part: string) =>
           JSON.parse(Buffer.from(part, "base64url").toString("utf8")) as Record<string, unknown>;
         const { alg, kid } = decode(head);
-        if (alg !== "ES256" || typeof kid !== "string") return false;
+        if (alg !== "ES256" || typeof kid !== "string" || !KEY_ID.test(kid)) return false;
+        const signed = Buffer.from(signature, "base64url");
+        if (signed.length !== SIGNATURE_BYTES) return false;
 
-        let key = keys.get(kid);
-        if (!key) {
-          key = (
-            await post<{ key: JsonWebKey & { expired_at?: number | null } }>(
-              "/webhook_verification_key/get",
-              { key_id: kid },
-            )
-          ).key;
-          keys.set(kid, key);
-        }
-        if (key.expired_at != null) return false;
-
-        const genuine = verifySignature(
-          "sha256",
-          Buffer.from(`${head}.${payload}`),
-          { key: createPublicKey({ key, format: "jwk" }), dsaEncoding: "ieee-p1363" },
-          Buffer.from(signature, "base64url"),
-        );
-        if (!genuine) return false;
-
+        // Everything that can be checked without the key is checked first, so a request
+        // that could never pass does not cost a call to Plaid. These claims are not yet
+        // proven; the signature check below is what proves them.
         const claims = decode(payload);
-        const age = now.getTime() / 1000 - Number(claims.iat);
+        const iat = claims.iat;
+        if (typeof iat !== "number") return false;
+        const age = now.getTime() / 1000 - iat;
         if (!Number.isFinite(age) || age > 300 || age < -60) return false;
-
         const expected = Buffer.from(String(claims.request_body_sha256 ?? ""), "utf8");
         const actual = Buffer.from(
           createHash("sha256").update(rawBody, "utf8").digest("hex"),
           "utf8",
         );
-        return expected.length === actual.length && timingSafeEqual(expected, actual);
+        if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return false;
+
+        const key = await webhookKey(kid, now.getTime());
+        // A key Plaid has given an expiry is one it has retired.
+        if (key === null || key.expired_at != null) return false;
+
+        return verifySignature(
+          "sha256",
+          Buffer.from(`${head}.${payload}`),
+          { key: createPublicKey({ key, format: "jwk" }), dsaEncoding: "ieee-p1363" },
+          signed,
+        );
       } catch {
         return false;
       }

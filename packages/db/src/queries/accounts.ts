@@ -4,7 +4,7 @@ import {
   type AccountType,
   type RegisteredType,
 } from "@warren/core";
-import { and, asc, eq, isNotNull } from "drizzle-orm";
+import { and, asc, eq, isNotNull, isNull } from "drizzle-orm";
 import type { Executor } from "../client";
 import { accounts, transactions } from "../schema";
 import { toAccount } from "./rows";
@@ -85,9 +85,21 @@ export async function updateAccount(
   return row ? toAccount(row) : null;
 }
 
+/** Names compared without regard to case or spacing. */
+const sameName = (a: string, b: string) => {
+  const plain = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
+  return plain(a) === plain(b);
+};
+
 /**
  * Creates or refreshes an account reported by a provider. The balance and name follow
  * the provider; whether it is a spending account stays as the user set it.
+ *
+ * An account is recognised by the provider's id for it. After a fresh sign-in the
+ * provider may number the same accounts anew; `reconnect` then clears the old ids, and
+ * an account here whose id was cleared is recognised by its name, type and currency
+ * instead and given the new id. One stored account is claimed by one provider account,
+ * oldest first. Anything that matches nothing is a new account.
  */
 export async function upsertProviderAccount(
   db: Executor,
@@ -108,15 +120,33 @@ export async function upsertProviderAccount(
         eq(accounts.providerAccountId, input.providerAccountId as string),
       ),
     );
-  if (!existing) return createAccount(db, userId, { ...input, connectionId });
+  const unclaimedMatch = async () => {
+    const unclaimed = await db
+      .select()
+      .from(accounts)
+      .where(
+        and(
+          eq(accounts.userId, userId),
+          eq(accounts.connectionId, connectionId),
+          isNull(accounts.providerAccountId),
+          eq(accounts.type, input.type),
+          eq(accounts.currency, input.currency),
+        ),
+      )
+      .orderBy(asc(accounts.createdAt), asc(accounts.id));
+    return unclaimed.find((a) => sameName(a.name, input.name));
+  };
+  const known = existing ?? (await unclaimedMatch());
+  if (!known) return createAccount(db, userId, { ...input, connectionId });
   const [row] = await db
     .update(accounts)
     .set({
+      providerAccountId: input.providerAccountId,
       name: input.name,
       balance: input.balance,
-      balanceAsOf: input.balanceAsOf ?? existing.balanceAsOf,
+      balanceAsOf: input.balanceAsOf ?? known.balanceAsOf,
     })
-    .where(and(eq(accounts.userId, userId), eq(accounts.id, existing.id)))
+    .where(and(eq(accounts.userId, userId), eq(accounts.id, known.id)))
     .returning();
   return toAccount(row as NonNullable<typeof row>);
 }

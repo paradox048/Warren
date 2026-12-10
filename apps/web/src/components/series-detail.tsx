@@ -31,7 +31,11 @@ const KIND_LABEL = {
 const STATUS_NOTE: Readonly<Record<string, string>> = {
   cancelled: "You marked this cancelled. Warren will warn you if it charges again.",
   dismissed: "You said this does not repeat. It is left out of every figure.",
+  ended:
+    "This has stopped, so it is left out of every figure. Warren will count it again if it comes back.",
 };
+/** The most history one request returns. Older charges are not fetched. */
+const HISTORY_LIMIT = 200;
 
 /** One regular charge: what it costs, every time it was charged, and the user's say on it. */
 export function SeriesDetail() {
@@ -41,7 +45,7 @@ export function SeriesDetail() {
   const cashFlow = useQuery({ queryKey: keys.cashFlow, queryFn: api.cashFlow.get });
   const history = useQuery({
     queryKey: keys.transactions({ seriesId: id }),
-    queryFn: () => api.transactions.list({ seriesId: id, limit: 200 }),
+    queryFn: () => api.transactions.list({ seriesId: id, limit: HISTORY_LIMIT }),
   });
   const [saved, setSaved] = useState("");
   const change = useMutation({
@@ -75,8 +79,17 @@ export function SeriesDetail() {
 
   const today = cashFlow.data?.projection.today;
   const charges = history.data?.items ?? [];
+  // More exist than were fetched: the list, its count and its total are not the whole story.
+  const capped = history.data ? history.data.nextCursor !== null : false;
   const steps = series.amountKind === "fixed" ? priceSteps(charges) : [];
   const income = series.kind === "income";
+  const historyTitle = capped
+    ? income
+      ? "The latest times it arrived"
+      : "The latest times it was charged"
+    : income
+      ? "Every time it arrived"
+      : "Every time it was charged";
   // One total for each currency; they are never added together here.
   const totals = sumByCurrency(
     charges.map((c) => ({ currency: c.currency, amount: Math.abs(c.amount) })),
@@ -147,14 +160,24 @@ export function SeriesDetail() {
                 This does not repeat
               </Button>
             </>
-          ) : (
+          ) : series.status === "cancelled" ? (
             <Button
               disabled={change.isPending}
               onClick={() => change.mutate({ action: "restore" })}
             >
-              {series.status === "cancelled" ? "Undo: it is not cancelled" : "Undo: it does repeat"}
+              Undo: it is not cancelled
             </Button>
-          )}
+          ) : series.status === "dismissed" ? (
+            // Undo puts it back as it was. If Warren was not sure it repeats, that means
+            // back to the question, so the button does not promise that it repeats.
+            <Button
+              disabled={change.isPending}
+              aria-label={`Undo: ${series.label} is no longer hidden`}
+              onClick={() => change.mutate({ action: "restore" })}
+            >
+              Undo
+            </Button>
+          ) : null}
         </div>
         <p
           aria-live="polite"
@@ -188,10 +211,14 @@ export function SeriesDetail() {
         </Card>
       ) : null}
 
-      <Card label="Every time it was charged" className="pb-2.5">
+      <Card label={historyTitle} className="pb-2.5">
         <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1.5">
-          <H2>{income ? "Every time it arrived" : "Every time it was charged"}</H2>
-          {charges.length > 0 ? (
+          <H2>{historyTitle}</H2>
+          {capped ? (
+            <p className="n m-0 text-muted">
+              Showing the latest {charges.length}. Older ones are not listed.
+            </p>
+          ) : charges.length > 0 ? (
             <p className="n m-0 text-muted">
               {plural(charges.length, "time")},{" "}
               {list(totals.map((t) => moneyIn(t.amount, t.currency)))} in all

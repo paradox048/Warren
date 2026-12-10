@@ -2,14 +2,30 @@ import { completeConnectRequestSchema, connectionResponseSchema } from "@warren/
 import {
   createConnection,
   encryptToken,
+  getConnectionByProviderItem,
   getConnectionForSync,
   listConnections,
+  ProviderItemTakenError,
   reconnect,
 } from "@warren/db";
 import { connectableProvider } from "@/server/api/connect";
 import { defineRoute, HttpError, notFound } from "@/server/api/handler";
 
-/** Finishes a connection after the user returns from the institution's own sign-in. */
+const unfinished = () =>
+  new HttpError(400, "invalid_request", "The sign-in did not finish. Try connecting again.");
+
+/** The institution's connection is stored on a different connection than the one asked for. */
+const alreadyConnected = () =>
+  new HttpError(
+    409,
+    "conflict",
+    "That sign-in is already connected elsewhere, so nothing was changed.",
+  );
+
+/**
+ * Finishes a connection after the user returns from the sign-in. Finishing the same
+ * sign-in again returns the connection it made the first time.
+ */
 export const POST = defineRoute({
   body: completeConnectRequestSchema,
   output: connectionResponseSchema,
@@ -25,25 +41,49 @@ export const POST = defineRoute({
     const sealed =
       result.accessToken === null ? null : encryptToken(result.accessToken, server.tokenKey());
 
-    let connectionId = body.connectionId;
-    if (connectionId) {
-      // A sign-in repaired in place hands back no new token: the saved one works again.
-      if (sealed !== null) await reconnect(db, userId, connectionId, sealed, result.providerItemId);
-    } else {
-      if (sealed === null || result.providerItemId === null) {
-        throw new HttpError(
-          400,
-          "invalid_request",
-          "The sign-in did not finish. Try connecting again.",
-        );
+    // The institution's own id says which connection this is. One that is already stored
+    // for this user is repaired in place, whether or not the browser said so: finishing
+    // the same sign-in twice (a reload, a lost reply, another tab) is not an error.
+    const stored =
+      result.providerItemId === null
+        ? null
+        : await getConnectionByProviderItem(db, userId, body.provider, result.providerItemId);
+    if (stored && body.connectionId && stored.id !== body.connectionId) throw alreadyConnected();
+
+    let connectionId = body.connectionId ?? stored?.id;
+    try {
+      if (connectionId) {
+        // A sign-in repaired in place hands back no new token: the saved one works again.
+        if (sealed !== null) {
+          await reconnect(db, userId, connectionId, sealed, result.providerItemId);
+        } else if (stored && stored.accessTokenEnc === null) {
+          throw unfinished();
+        }
+      } else {
+        if (sealed === null || result.providerItemId === null) throw unfinished();
+        const created = await createConnection(db, userId, {
+          provider: body.provider,
+          institution: result.institution,
+          providerItemId: result.providerItemId,
+          accessTokenEnc: sealed,
+        });
+        connectionId = created.id;
       }
-      const created = await createConnection(db, userId, {
-        provider: body.provider,
-        institution: result.institution,
-        providerItemId: result.providerItemId,
-        accessTokenEnc: sealed,
-      });
-      connectionId = created.id;
+    } catch (error) {
+      if (!(error instanceof ProviderItemTakenError) || result.providerItemId === null) throw error;
+      // Stored between the look-up above and the write. If it is this user's own (the
+      // same sign-in finished twice at once), that is the connection; refresh its token.
+      const raced = await getConnectionByProviderItem(
+        db,
+        userId,
+        body.provider,
+        result.providerItemId,
+      );
+      if (!raced || (body.connectionId && raced.id !== body.connectionId)) {
+        throw alreadyConnected();
+      }
+      if (sealed !== null) await reconnect(db, userId, raced.id, sealed, result.providerItemId);
+      connectionId = raced.id;
     }
     await server.enqueueSync({ userId, connectionId });
 

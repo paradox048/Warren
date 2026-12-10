@@ -51,7 +51,9 @@ export function BrokerageReturn() {
       ) : (
         <>
           <p className="m-0 text-muted">
-            Nothing was connected and nothing was changed. You can try again from Accounts.
+            {problem
+              ? "Check Accounts before trying again: the connection may already be there."
+              : "Nothing was connected and nothing was changed. You can try again from Accounts."}
           </p>
           <Link href="/accounts" className="font-semibold">
             Back to Accounts

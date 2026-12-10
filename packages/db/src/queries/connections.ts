@@ -1,5 +1,5 @@
 import type { Connection, Source } from "@warren/core";
-import { and, asc, eq, isNotNull, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import type { Executor } from "../client";
 import { accounts, connections, transactions } from "../schema";
 import { toConnection } from "./rows";
@@ -28,6 +28,49 @@ export async function getConnectionForSync(db: Executor, userId: string, id: str
 
 export type ConnectionRow = NonNullable<Awaited<ReturnType<typeof getConnectionForSync>>>;
 
+/**
+ * Thrown when the provider's own id for a connection is already stored on another
+ * connection. Each (provider, provider item id) belongs to exactly one connection.
+ */
+export class ProviderItemTakenError extends Error {
+  constructor() {
+    super("That provider connection is already stored");
+    this.name = "ProviderItemTakenError";
+  }
+}
+
+/** PostgreSQL's unique_violation, wherever the driver or query builder nested it. */
+function isUniqueViolation(error: unknown): boolean {
+  for (let e = error, depth = 0; e instanceof Error && depth < 5; e = e.cause, depth += 1) {
+    if ((e as { code?: unknown }).code === "23505") return true;
+  }
+  return false;
+}
+
+/** The user's own connection holding this provider item id, if they have one. */
+export async function getConnectionByProviderItem(
+  db: Executor,
+  userId: string,
+  provider: Source,
+  providerItemId: string,
+): Promise<ConnectionRow | null> {
+  const [row] = await db
+    .select()
+    .from(connections)
+    .where(
+      and(
+        eq(connections.userId, userId),
+        eq(connections.provider, provider),
+        eq(connections.providerItemId, providerItemId),
+      ),
+    );
+  return row ?? null;
+}
+
+/**
+ * Stores a new connection. Throws `ProviderItemTakenError`, storing nothing, when the
+ * provider item id is already on a connection (this user's or anyone else's).
+ */
 export async function createConnection(
   db: Executor,
   userId: string,
@@ -47,36 +90,84 @@ export async function createConnection(
       providerItemId: input.providerItemId ?? null,
       accessTokenEnc: input.accessTokenEnc ?? null,
     })
+    // Only the provider item index can conflict. Nothing is thrown by the database, so
+    // a surrounding transaction stays usable.
+    .onConflictDoNothing()
     .returning();
-  return row as ConnectionRow;
+  if (!row) throw new ProviderItemTakenError();
+  return row;
 }
 
-/** Replaces the stored token after the user signs in to the institution again. */
+/**
+ * Replaces the stored token after the user signs in to the institution again.
+ *
+ * `providerItemId` is set when the institution handed back a connection of its own. If
+ * it differs from the stored one (the old one was forgotten on disconnect), the ids the
+ * old one gave to accounts and transactions mean nothing any more: the new one numbers
+ * everything afresh. They are cleared here, so the next sync, which starts from the
+ * beginning, matches accounts by name, type and currency (`upsertProviderAccount`) and
+ * transactions by amount and date (`insertNewTransactions`) instead of adding everything
+ * a second time.
+ *
+ * Returns false when the connection is not this user's. Throws `ProviderItemTakenError`,
+ * changing nothing, when the new provider item id is already on another connection.
+ */
 export async function reconnect(
   db: Executor,
   userId: string,
   id: string,
   accessTokenEnc: string,
-  /**
-   * Set when the institution handed back a new connection of its own (the old one was
-   * forgotten on disconnect). The sync then starts from the beginning; rows Warren
-   * already has are recognised and skipped.
-   */
   providerItemId?: string | null,
 ): Promise<boolean> {
-  const rows = await db
-    .update(connections)
-    .set({
-      accessTokenEnc,
-      ...(providerItemId ? { providerItemId, cursor: null } : {}),
-      status: "healthy",
-      consecutiveFailures: 0,
-      lastErrorCode: null,
-      lastErrorReason: null,
-    })
-    .where(and(eq(connections.userId, userId), eq(connections.id, id)))
-    .returning({ id: connections.id });
-  return rows.length > 0;
+  const own = and(eq(connections.userId, userId), eq(connections.id, id));
+  try {
+    // Its own transaction (a savepoint inside another), so a refused update is undone
+    // together with the clearing and leaves the caller's transaction usable.
+    return await db.transaction(async (tx) => {
+      const [current] = await tx
+        .select({ providerItemId: connections.providerItemId })
+        .from(connections)
+        .where(own)
+        .for("update");
+      if (!current) return false;
+      const replaced = Boolean(providerItemId) && providerItemId !== current.providerItemId;
+      await tx
+        .update(connections)
+        .set({
+          accessTokenEnc,
+          ...(replaced ? { providerItemId, cursor: null } : {}),
+          status: "healthy",
+          consecutiveFailures: 0,
+          lastErrorCode: null,
+          lastErrorReason: null,
+        })
+        .where(own);
+      if (replaced) {
+        const mine = tx
+          .select({ id: accounts.id })
+          .from(accounts)
+          .where(and(eq(accounts.userId, userId), eq(accounts.connectionId, id)));
+        await tx
+          .update(transactions)
+          .set({ providerId: null })
+          .where(
+            and(
+              eq(transactions.userId, userId),
+              inArray(transactions.accountId, mine),
+              isNotNull(transactions.providerId),
+            ),
+          );
+        await tx
+          .update(accounts)
+          .set({ providerAccountId: null })
+          .where(and(eq(accounts.userId, userId), eq(accounts.connectionId, id)));
+      }
+      return true;
+    });
+  } catch (error) {
+    if (isUniqueViolation(error)) throw new ProviderItemTakenError();
+    throw error;
+  }
 }
 
 /**

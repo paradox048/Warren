@@ -799,8 +799,9 @@ These were found by review of the finished code and are now how Warren behaves.
   is expected, as 13.8 says, but is not part of spare (14.2). The two can therefore
   disagree in a two-income household. This is an open item.
 - **Kept needs complete history.** A pay period is shown only when every day-to-day
-  account covers all of it. An account's history runs from its first transaction to the
-  later of its last transaction and the date of its balance. A day-to-day account with
+  account covers all of it. An account's history runs from its first transaction to its
+  last one. For an account fetched from an institution it runs on to the date of its
+  balance; a balance typed by hand proves nothing about transactions. A day-to-day account with
   no transactions means no periods are shown.
 - **Old amounts in another currency.** History (kept, usual pace, net worth over time)
   uses the earliest exchange rate on file when there is none for an old date. Today's

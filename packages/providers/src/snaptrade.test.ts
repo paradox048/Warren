@@ -48,6 +48,8 @@ function fakeSnapTrade(
     const { status, body } = failed
       ? (next as { status: number; body: unknown })
       : { status: 200, body: next };
+    // A reply with no body at all, as a delete gives.
+    if (body === null) return Promise.resolve(new Response(null, { status }));
     return Promise.resolve(new Response(JSON.stringify(body), { status }));
   }) as unknown as typeof fetch;
   const provider = createSnapTradeProvider({
@@ -122,6 +124,34 @@ describe("mapping", () => {
     expect(registeredTypeFrom("Cash", "Questrade Margin (USD)")).toBe("none");
   });
 
+  test("brokerage type codes are whole words, whatever joins them", () => {
+    expect(registeredTypeFrom("FRESP")).toBe("resp");
+    expect(registeredTypeFrom("ca_tfsa")).toBe("tfsa");
+    expect(registeredTypeFrom("Tax-Free Savings Account")).toBe("tfsa");
+    expect(registeredTypeFrom("SRRSP")).toBe("rrsp");
+    for (const code of ["LRRSP", "LRSP", "RIF", "RRIF", "SRIF", "LRIF", "PRIF", "LIF", "RDSP"]) {
+      expect(registeredTypeFrom(code)).toBe("other");
+    }
+    // A code inside a longer word is not that code.
+    expect(registeredTypeFrom("Respite fund")).toBe("none");
+    expect(registeredTypeFrom("PRESPLIT")).toBe("none");
+  });
+
+  test("locked-in plans are not RRSPs, wherever the words fall", () => {
+    expect(registeredTypeFrom("Locked-in RRSP")).toBe("other");
+    expect(registeredTypeFrom("RRSP (locked in)")).toBe("other");
+    expect(registeredTypeFrom("Locked-in Retirement Savings Plan")).toBe("other");
+  });
+
+  test("the brokerage's type decides; the name is used only when the type says nothing", () => {
+    expect(registeredTypeFrom("RRSP", "RRSP (old TFSA money)")).toBe("rrsp");
+    expect(registeredTypeFrom("RRSP", "My TFSA")).toBe("rrsp");
+    expect(registeredTypeFrom("Margin", "First home down payment")).toBe("none");
+    expect(registeredTypeFrom("Margin", "First Home Savings Account")).toBe("fhsa");
+    expect(registeredTypeFrom(null, "RRSP (old TFSA money)")).toBe("rrsp");
+    expect(registeredTypeFrom("Individual", "Questrade TFSA")).toBe("tfsa");
+  });
+
   test("accounts in both of SnapTrade's shapes", () => {
     expect(
       mapSnapTradeAccount(
@@ -154,6 +184,35 @@ describe("mapping", () => {
       balance: 512000,
     });
     expect(mapSnapTradeAccount({ name: "no id" }, TODAY)).toBeNull();
+  });
+
+  test("an account with no balance is left out, not recorded as zero", () => {
+    expect(mapSnapTradeAccount({ id: "a1", balance: { total: null } }, TODAY)).toBeNull();
+    expect(mapSnapTradeAccount({ id: "a1", name: "Questrade TFSA" }, TODAY)).toBeNull();
+    expect(
+      mapSnapTradeAccount({ id: "a1", balance: { total: { amount: "", currency: "CAD" } } }, TODAY),
+    ).toBeNull();
+    // A total that is missing falls back to the net value.
+    expect(
+      mapSnapTradeAccount(
+        { id: "a1", balance: { total: { amount: null } }, net_value: { amount: 12.34 } },
+        TODAY,
+      ),
+    ).toMatchObject({ balance: 1234 });
+    // A real zero is still a balance.
+    expect(
+      mapSnapTradeAccount({ id: "a1", balance: { total: { amount: 0, currency: "CAD" } } }, TODAY),
+    ).toMatchObject({ balance: 0 });
+  });
+
+  test("a position with no price or quantity is left out, not valued at zero", () => {
+    const symbol = { symbol: { symbol: "XEQT" } };
+    expect(mapSnapTradePosition({ symbol, units: 520, price: null }, "a1", TODAY)).toBeNull();
+    expect(mapSnapTradePosition({ symbol, units: 520 }, "a1", TODAY)).toBeNull();
+    expect(mapSnapTradePosition({ symbol, price: 36 }, "a1", TODAY)).toBeNull();
+    expect(
+      mapSnapTradePosition({ symbol, units: null, fractional_units: 0.5, price: 36 }, "a1", TODAY),
+    ).toMatchObject({ quantity: 0.5, value: 1800 });
   });
 
   test("positions in both of SnapTrade's shapes", () => {
@@ -228,6 +287,115 @@ describe("connecting", () => {
     await provider.beginConnect("user-1", conn);
     expect(calls).toHaveLength(1);
     expect(calls[0]?.body).toMatchObject({ reconnect: "auth-1", connectionType: "read" });
+  });
+
+  const known = { externalUserId: "warren-user-1", secret: "user-secret-test" };
+  const portal = { redirectURI: "https://app.snaptrade.com/x" };
+  const exists = { status: 400, body: { detail: "User already exists", code: "1010" } };
+
+  test("a disconnected connection gets a fresh sign-in, not a reconnect of a deleted one", async () => {
+    const { provider, calls } = fakeSnapTrade({ "POST /snapTrade/login": [portal] }, known);
+    expect(await provider.beginConnect("user-1", { ...conn, accessToken: null })).toEqual({
+      kind: "redirect",
+      value: "https://app.snaptrade.com/x",
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.body).not.toHaveProperty("reconnect");
+  });
+
+  test("when SnapTrade no longer has the connection, signing in again opens a fresh one", async () => {
+    const { provider, calls } = fakeSnapTrade(
+      {
+        "POST /snapTrade/login": [
+          { status: 404, body: { detail: "Not found", code: "1011" } },
+          portal,
+        ],
+      },
+      known,
+    );
+    expect(await provider.beginConnect("user-1", conn)).toMatchObject({ kind: "redirect" });
+    expect(calls[0]?.body).toMatchObject({ reconnect: "auth-1" });
+    expect(calls[1]?.body).not.toHaveProperty("reconnect");
+    // Other failures are not retried as a new connection.
+    const down = fakeSnapTrade({ "POST /snapTrade/login": [{ status: 503, body: {} }] }, known);
+    await expect(down.provider.beginConnect("user-1", conn)).rejects.toMatchObject({
+      kind: "temporary",
+    });
+    expect(down.calls).toHaveLength(1);
+  });
+
+  test("a user registered earlier whose secret was never saved is removed and registered again", async () => {
+    const { provider, calls, saved } = fakeSnapTrade({
+      "POST /snapTrade/registerUser": [
+        exists,
+        { userId: "warren-user-1", userSecret: "user-secret-test" },
+      ],
+      "DELETE /snapTrade/deleteUser": [{ status: "deleted", userId: "warren-user-1" }],
+      "POST /snapTrade/login": [portal],
+    });
+    expect(await provider.beginConnect("user-1")).toMatchObject({ kind: "redirect" });
+    expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual([
+      "POST /snapTrade/registerUser",
+      "DELETE /snapTrade/deleteUser",
+      "POST /snapTrade/registerUser",
+      "POST /snapTrade/login",
+    ]);
+    // The delete names the user in the query, signed, with no secret.
+    expect(calls[1]?.query.get("userId")).toBe("warren-user-1");
+    expect(calls[1]?.query.has("userSecret")).toBe(false);
+    expect(calls[1]?.signature).toBe(
+      signSnapTradeRequest(
+        KEY,
+        "/snapTrade/deleteUser",
+        calls[1]?.query.toString() ?? "",
+        undefined,
+      ),
+    );
+    expect(saved).toEqual([known]);
+  });
+
+  test("while SnapTrade is still removing the old user, a new id is registered", async () => {
+    const { provider, calls, saved } = fakeSnapTrade({
+      "POST /snapTrade/registerUser": [exists, exists, { userSecret: "user-secret-test" }],
+      "DELETE /snapTrade/deleteUser": [{ status: "deleted" }],
+      "POST /snapTrade/login": [portal],
+    });
+    await provider.beginConnect("user-1");
+    const id = (calls[3]?.body as { userId: string }).userId;
+    expect(id).toMatch(/^warren-user-1-[0-9a-f]{8}$/);
+    expect(saved).toEqual([{ externalUserId: id, secret: "user-secret-test" }]);
+    expect(calls[4]?.query.get("userId")).toBe(id);
+  });
+
+  test("a rejected signature while registering does not delete anything", async () => {
+    const { provider, calls } = fakeSnapTrade({
+      "POST /snapTrade/registerUser": [
+        { status: 401, body: { detail: "Unable to verify signature sent", code: "1076" } },
+      ],
+    });
+    await expect(provider.beginConnect("user-1")).rejects.toMatchObject({
+      kind: "temporary",
+      code: "CONFIG_1076",
+    });
+    expect(calls).toHaveLength(1);
+  });
+
+  test("a lost user record is rebuilt from the connection being signed in to again", async () => {
+    const { provider, calls, saved } = fakeSnapTrade({ "POST /snapTrade/login": [portal] });
+    await provider.beginConnect("user-1", conn);
+    expect(saved).toEqual([known]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.body).toMatchObject({ reconnect: "auth-1" });
+  });
+
+  test("two first connections at once register one user", async () => {
+    const { provider, calls, saved } = fakeSnapTrade({
+      "POST /snapTrade/registerUser": [{ userId: "warren-user-1", userSecret: "user-secret-test" }],
+      "POST /snapTrade/login": [portal, portal],
+    });
+    await Promise.all([provider.beginConnect("user-1"), provider.beginConnect("user-1")]);
+    expect(calls.filter((call) => call.path === "/snapTrade/registerUser")).toHaveLength(1);
+    expect(saved).toEqual([known]);
   });
 
   test("finishing stores the connection id and the brokerage's name", async () => {
@@ -363,13 +531,84 @@ describe("fetching", () => {
     expect(calls).toHaveLength(0);
   });
 
+  test("an account with no balance yet is left out of the sync", async () => {
+    const { provider } = fakeSnapTrade({
+      "GET /authorizations/auth-1": [{ id: "auth-1", disabled: false }],
+      "GET /accounts": [
+        [{ id: "a1", brokerage_authorization: "auth-1", balance: { total: null } }, accounts[1]],
+      ],
+    });
+    expect((await provider.fetchAccounts(conn)).map((a) => a.providerAccountId)).toEqual(["a2"]);
+  });
+
+  test("a holding with no price is left out", async () => {
+    const { provider } = fakeSnapTrade({
+      "GET /accounts": [[accounts[0]]],
+      "GET /accounts/a1/positions": [
+        [
+          { symbol: { symbol: { symbol: "XEQT" } }, units: 10, price: 30 },
+          { symbol: { symbol: { symbol: "NOQUOTE" } }, units: 4, price: null },
+        ],
+      ],
+    });
+    expect((await provider.fetchHoldings?.(conn))?.map((h) => h.symbol)).toEqual(["XEQT"]);
+  });
+
+  test("a connection SnapTrade no longer has needs connecting again, not another try", async () => {
+    const gone = { status: 404, body: { detail: "Not found", code: "1011" } };
+    const { provider } = fakeSnapTrade({ "GET /authorizations/auth-1": [gone] });
+    const error = (await provider.fetchAccounts(conn).catch((e: unknown) => e)) as Error;
+    expect(error).toMatchObject({ kind: "auth", code: "1011" });
+    expect(error.message).toBe("This brokerage connection no longer exists. Connect it again.");
+    const holdings = fakeSnapTrade({
+      "GET /accounts": [[accounts[0]]],
+      "GET /accounts/a1/positions": [gone],
+    });
+    await expect(holdings.provider.fetchHoldings?.(conn)).rejects.toMatchObject({ kind: "auth" });
+  });
+
+  test("a rejected signature or clock is Warren's set-up, not the user's brokerage", async () => {
+    const failing = (status: number, body: unknown) =>
+      fakeSnapTrade({ "GET /authorizations/auth-1": [{ status, body }] })
+        .provider.fetchAccounts(conn)
+        .catch((e: unknown) => e as Error & { kind: string; code: string });
+    for (const body of [
+      { detail: "Unable to verify signature sent", code: "1076" },
+      { detail: "Invalid timestamp", code: 1077 },
+      { detail: "Unable to verify signature sent user-secret-test" },
+    ]) {
+      const error = (await failing(401, body)) as Error & { kind: string; code: string };
+      expect(error.kind).toBe("temporary");
+      expect(error.code).toMatch(/^CONFIG_/);
+      expect(error.message).not.toMatch(/sign in|connect again|user-secret-test/i);
+    }
+    // A reply about the user is still theirs to fix.
+    expect(
+      await failing(401, { detail: "Invalid userID or userSecret provided", code: "1083" }),
+    ).toMatchObject({ kind: "auth" });
+    expect(await failing(403, {})).toMatchObject({ kind: "auth" });
+  });
+
+  test("other refusals do not promise that trying again will help", async () => {
+    const { provider } = fakeSnapTrade({
+      "GET /authorizations/auth-1": [
+        { status: 400, body: { detail: "user-secret-test", code: "x y" } },
+      ],
+    });
+    const error = (await provider.fetchAccounts(conn).catch((e: unknown) => e)) as Error & {
+      code: string;
+    };
+    expect(error).toMatchObject({ kind: "temporary", code: "HTTP_400" });
+    expect(error.message).not.toMatch(/try again|user-secret-test/);
+  });
+
   test("errors: disabled and refused mean sign in again; throttling and outages are retried", async () => {
     const failing = (status: number, body: unknown) =>
       fakeSnapTrade({ "GET /authorizations/auth-1": [{ status, body }] })
         .provider.fetchAccounts(conn)
         .catch((e: unknown) => e);
     expect(await failing(402, { code: "3003" })).toMatchObject({ kind: "auth" });
-    expect(await failing(401, { detail: "bad signature user-secret-test" })).toMatchObject({
+    expect(await failing(401, { detail: "refused user-secret-test" })).toMatchObject({
       kind: "auth",
     });
     expect(await failing(429, { detail: "throttled", code: "0000" })).toMatchObject({
@@ -382,6 +621,53 @@ describe("fetching", () => {
     await expect(
       fakeSnapTrade({}).provider.fetchAccounts({ ...conn, accessToken: "not json" }),
     ).rejects.toMatchObject({ kind: "auth", code: "NO_TOKEN" });
+  });
+});
+
+describe("disconnecting", () => {
+  test("deletes the authorization; an empty 204 reply is success", async () => {
+    const { provider, calls } = fakeSnapTrade({
+      "DELETE /authorizations/auth-1": [{ status: 204, body: null }],
+    });
+    await expect(provider.remove(conn)).resolves.toBeUndefined();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ method: "DELETE", path: "/authorizations/auth-1" });
+    expect(calls[0]?.query.get("userId")).toBe("warren-user-1");
+    expect(calls[0]?.signature).toBe(
+      signSnapTradeRequest(
+        KEY,
+        "/authorizations/auth-1",
+        calls[0]?.query.toString() ?? "",
+        undefined,
+      ),
+    );
+  });
+
+  test("a reply with a body, and one already removed, also count as done", async () => {
+    const ok = fakeSnapTrade({ "DELETE /authorizations/auth-1": [{ detail: "queued" }] });
+    await expect(ok.provider.remove(conn)).resolves.toBeUndefined();
+    const gone = fakeSnapTrade({
+      "DELETE /authorizations/auth-1": [{ status: 404, body: { code: "1011" } }],
+    });
+    await expect(gone.provider.remove(conn)).resolves.toBeUndefined();
+  });
+
+  test("when SnapTrade could not be told, the caller hears about it", async () => {
+    const down = fakeSnapTrade({ "DELETE /authorizations/auth-1": [{ status: 503, body: {} }] });
+    await expect(down.provider.remove(conn)).rejects.toMatchObject({ kind: "temporary" });
+    const unsigned = fakeSnapTrade({
+      "DELETE /authorizations/auth-1": [
+        { status: 401, body: { detail: "Unable to verify signature sent", code: "1076" } },
+      ],
+    });
+    await expect(unsigned.provider.remove(conn)).rejects.toMatchObject({ kind: "temporary" });
+  });
+
+  test("nothing is asked of SnapTrade for a connection with no token or no id", async () => {
+    const { provider, calls } = fakeSnapTrade({});
+    await provider.remove({ ...conn, accessToken: null });
+    await provider.remove({ ...conn, providerItemId: null });
+    expect(calls).toHaveLength(0);
   });
 });
 

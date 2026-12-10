@@ -4,9 +4,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { SeriesView } from "@warren/core";
 import Link from "next/link";
 import { useState } from "react";
+import { regularTotals } from "@/components/home/regular-total";
 import { Button, Card, cx, Failed, H2, Loading, PageTitle } from "@/components/ui";
 import { api, errorMessage, keys } from "@/lib/api";
-import { INTERVAL_LABEL, list, money, moneyIn, onDay, plural, sumByCurrency } from "@/lib/format";
+import { INTERVAL_LABEL, list, moneyIn, onDay, plural, sumByCurrency } from "@/lib/format";
 
 type Period = "month" | "year";
 
@@ -51,14 +52,29 @@ export default function RecurringPage() {
   const subscriptions = live
     .filter((s) => s.kind === "subscription")
     .sort((a, b) => b.yearlyAmount - a.yearlyAmount);
+  // Cancelled ones stay listed, after the rest, so the way to undo is never lost.
   const bills = live
-    .filter((s) => (s.kind === "bill" || s.kind === "saving") && s.status === "active")
-    .sort((a, b) => b.yearlyAmount - a.yearlyAmount);
+    .filter((s) => s.kind === "bill" || s.kind === "saving")
+    .sort(
+      (a, b) =>
+        Number(a.status === "cancelled") - Number(b.status === "cancelled") ||
+        b.yearlyAmount - a.yearlyAmount,
+    );
   const income = series.filter((s) => s.kind === "income" && s.counted);
   const waiting = series.filter((s) => s.needsReview);
+  // Left out of every figure: the user said it does not repeat, or it stopped by itself.
+  const hidden = series
+    .filter((s) => s.status === "dismissed" || s.status === "ended")
+    .sort((a, b) => a.label.localeCompare(b.label));
   // Home counts regular saving as spoken for; the totals here cover only what leaves for good.
   const counted = series.filter((s) => s.counted && s.kind !== "income");
   const saving = counted.some((s) => s.kind === "saving");
+  // The sum of the counted subscriptions and bills listed below, and nothing else.
+  const take = list(
+    regularTotals(series, totals, shownIn, period).map(
+      (t) => `${moneyIn(t.amount, t.currency)} ${per}`,
+    ),
+  );
   const activeSubs = subscriptions.filter((s) => s.status === "active");
   // A bar compares like with like: only charges in the currency the totals are shown in
   // get one, because the browser has no exchange rate to compare the others with.
@@ -79,7 +95,7 @@ export default function RecurringPage() {
         <PageTitle>
           {counted.length === 0
             ? "Warren has not found any regular charges yet."
-            : `You have ${plural(counted.length, "regular charge")}. ${saving ? "Not counting what you save, they" : "They"} take ${money(period === "year" ? totals.yearly : totals.monthly)} ${per}.`}
+            : `You have ${plural(counted.length, "regular charge")}. ${saving ? "Not counting what you save, they" : "They"} take ${take}.`}
         </PageTitle>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
           <div role="group" aria-label="Show amounts" className="flex rounded-xl bg-surface p-1">
@@ -178,24 +194,48 @@ export default function RecurringPage() {
             <p className="m-0 pb-3.5 text-muted">None found yet.</p>
           ) : (
             <ul className="m-0 list-none p-0">
-              {bills.map((s) => (
-                <li
-                  key={s.id}
-                  className="n grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-line py-[13px] last:border-b-0"
-                >
-                  <span className="flex flex-col">
-                    <Link href={`/recurring/${s.id}`} className="font-semibold text-ink">
-                      {s.label}
-                    </Link>
-                    <span className="text-[13px] text-muted">
-                      {s.kind === "saving" ? "Regular saving" : "Bill"},{" "}
-                      {INTERVAL_LABEL[s.interval].toLowerCase()}
-                      {s.amountKind === "variable" ? ", amount varies" : ""}. {next(s)}
+              {bills.map((s) => {
+                const off = s.status === "cancelled";
+                return (
+                  <li
+                    key={s.id}
+                    className={cx(
+                      "n flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line py-[13px] last:border-b-0",
+                      off && "opacity-55",
+                    )}
+                  >
+                    <span className="flex min-w-0 flex-[1_1_200px] flex-col">
+                      <Link
+                        href={`/recurring/${s.id}`}
+                        className={cx("font-semibold text-ink", off && "line-through")}
+                      >
+                        {s.label}
+                      </Link>
+                      <span className="text-[13px] text-muted">
+                        {off ? (
+                          "Marked cancelled. Warren will warn you if it charges again."
+                        ) : (
+                          <>
+                            {s.kind === "saving" ? "Regular saving" : "Bill"},{" "}
+                            {INTERVAL_LABEL[s.interval].toLowerCase()}
+                            {s.amountKind === "variable" ? ", amount varies" : ""}. {next(s)}
+                          </>
+                        )}
+                      </span>
                     </span>
-                  </span>
-                  <span className="font-semibold">{show(s)}</span>
-                </li>
-              ))}
+                    <span className="font-semibold">{show(s)}</span>
+                    {off ? (
+                      <Button
+                        disabled={change.isPending}
+                        aria-label={`Undo: ${s.label} is not cancelled`}
+                        onClick={() => change.mutate({ series: s, action: "restore" })}
+                      >
+                        Undo
+                      </Button>
+                    ) : null}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </Card>
@@ -247,6 +287,37 @@ export default function RecurringPage() {
           ) : null}
         </div>
       </div>
+
+      {hidden.length > 0 ? (
+        <Card label="Stopped and hidden" className="py-2">
+          <details>
+            <summary className="min-h-11 cursor-pointer py-2.5 font-semibold">
+              Stopped and hidden ({hidden.length})
+            </summary>
+            <p className="m-0 pt-1 pb-2 text-muted">
+              These are left out of every figure. Open one to see its history or to undo.
+            </p>
+            <ul className="m-0 list-none p-0">
+              {hidden.map((s) => (
+                <li
+                  key={s.id}
+                  className="n flex flex-wrap items-center justify-between gap-x-3 border-b border-line last:border-b-0"
+                >
+                  <Link
+                    href={`/recurring/${s.id}`}
+                    className="flex min-h-11 min-w-0 flex-[1_1_200px] items-center font-semibold text-ink"
+                  >
+                    {s.label}
+                  </Link>
+                  <span className="text-[13px] text-muted">
+                    {s.status === "ended" ? "Has stopped" : "You said it does not repeat"}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </details>
+        </Card>
+      ) : null}
     </>
   );
 }
