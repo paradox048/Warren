@@ -54,7 +54,9 @@ export default function RecurringPage() {
     .sort((a, b) => b.yearlyAmount - a.yearlyAmount);
   const income = series.filter((s) => s.kind === "income" && s.counted);
   const waiting = series.filter((s) => s.needsReview);
-  const counted = series.filter((s) => s.counted && s.direction === "outflow");
+  // Home counts regular saving as spoken for; the totals here cover only what leaves for good.
+  const counted = series.filter((s) => s.counted && s.kind !== "income");
+  const saving = counted.some((s) => s.kind === "saving");
   const activeSubs = subscriptions.filter((s) => s.status === "active");
   const largest = Math.max(1, ...subscriptions.map((s) => s.yearlyAmount));
   const subsTotal = activeSubs.reduce(
@@ -71,7 +73,7 @@ export default function RecurringPage() {
         <PageTitle>
           {counted.length === 0
             ? "Warren has not found any regular charges yet."
-            : `You have ${plural(counted.length, "regular charge")}. They take ${show({ monthlyAmount: totals.monthly, yearlyAmount: totals.yearly })}.`}
+            : `You have ${plural(counted.length, "regular charge")}. ${saving ? "Not counting what you save, they" : "They"} take ${show({ monthlyAmount: totals.monthly, yearlyAmount: totals.yearly })}.`}
         </PageTitle>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
           <div role="group" aria-label="Show amounts" className="flex rounded-xl bg-surface p-1">
@@ -119,7 +121,12 @@ export default function RecurringPage() {
                   )}
                 >
                   <span className="flex min-w-0 flex-[1_1_200px] flex-col">
-                    <span className={cx("font-semibold", off && "line-through")}>{s.label}</span>
+                    <Link
+                      href={`/recurring/${s.id}`}
+                      className={cx("font-semibold text-ink", off && "line-through")}
+                    >
+                      {s.label}
+                    </Link>
                     <span className="text-[13px] text-muted">
                       {off
                         ? "Marked cancelled. Warren will warn you if it charges again."
@@ -165,7 +172,9 @@ export default function RecurringPage() {
                   className="n grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-line py-[13px] last:border-b-0"
                 >
                   <span className="flex flex-col">
-                    <span className="font-semibold">{s.label}</span>
+                    <Link href={`/recurring/${s.id}`} className="font-semibold text-ink">
+                      {s.label}
+                    </Link>
                     <span className="text-[13px] text-muted">
                       {s.kind === "saving" ? "Regular saving" : "Bill"},{" "}
                       {INTERVAL_LABEL[s.interval].toLowerCase()}
@@ -192,7 +201,9 @@ export default function RecurringPage() {
                 {income.map((s) => (
                   <div key={s.id} className="n flex justify-between gap-3 py-1">
                     <span className="flex flex-col">
-                      <span className="font-semibold">{s.label}</span>
+                      <Link href={`/recurring/${s.id}`} className="font-semibold text-ink">
+                        {s.label}
+                      </Link>
                       <span className="text-[13px] text-muted">
                         {INTERVAL_LABEL[s.interval]}. {next(s)}
                       </span>

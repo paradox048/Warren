@@ -7,6 +7,7 @@ import { KeptCard } from "@/components/home/kept-card";
 import { NextThirtyDays } from "@/components/home/next-thirty-days";
 import { ReviewCard } from "@/components/home/review-card";
 import { SpokenFor } from "@/components/home/spoken-for";
+import { Summaries } from "@/components/home/summaries";
 import { basedOn, Sum } from "@/components/home/sum";
 import { Failed, Loading } from "@/components/ui";
 import { api, errorMessage, keys } from "@/lib/api";
@@ -73,6 +74,7 @@ export default function HomePage() {
 
       <ReviewCard waiting={waiting} />
       <SpokenFor projection={projection} />
+      <Summaries />
     </>
   );
 }

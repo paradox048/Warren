@@ -86,6 +86,7 @@ export function Sum({ data }: { data: CashFlowResponse }) {
           ) : null}
           <div className="flex flex-col">
             <span
+              data-testid={term.sign === "=" ? "spare" : undefined}
               className={cx(
                 "text-xl",
                 term.sign === "=" ? "font-semibold" : "font-medium",
