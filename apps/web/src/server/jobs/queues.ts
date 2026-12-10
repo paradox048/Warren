@@ -44,9 +44,28 @@ export async function setUpQueues(boss: PgBoss): Promise<void> {
   await boss.createQueue(FETCH_RATES, { policy: "short", retryLimit: 3, retryDelay: 300 });
 }
 
-/** Asks for one connection to be synced. Returns false when one is already waiting. */
-export async function enqueueSync(boss: PgBoss, job: SyncJob): Promise<boolean> {
+/**
+ * A bank prepares a new connection's transactions in stages: often nothing for the first
+ * few seconds, then the last month, then the years before it. Where no webhook can reach
+ * this server, these extra syncs are what bring that history in without the user asking.
+ */
+export const SETTLING_DELAYS_SECONDS = [20, 90, 600];
+
+/**
+ * Asks for one connection to be synced. Returns false when one is already waiting.
+ * With `settle`, a few more syncs are queued for the minutes after, for a connection
+ * that has just been made.
+ */
+export async function enqueueSync(boss: PgBoss, job: SyncJob, settle = false): Promise<boolean> {
   const id = await boss.send(SYNC_CONNECTION, job, { singletonKey: job.connectionId });
+  if (settle) {
+    for (const seconds of SETTLING_DELAYS_SECONDS) {
+      await boss.send(SYNC_CONNECTION, job, {
+        singletonKey: `${job.connectionId}:after-${seconds}`,
+        startAfter: seconds,
+      });
+    }
+  }
   return id !== null;
 }
 

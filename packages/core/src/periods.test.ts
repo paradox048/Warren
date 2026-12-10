@@ -308,6 +308,23 @@ describe("keptByPeriod and how far each account's history reaches", () => {
     expect(starts(transactions, [current, through("2026-10-01")])).toHaveLength(4);
   });
 
+  test("an account known to be complete and empty does not hide any period", () => {
+    const transactions = [
+      pay("2026-10-02"),
+      pay("2026-10-16"),
+      pay("2026-10-30"),
+      pay("2026-11-13"),
+      pay("2026-11-27"),
+      t("chq", "2026-11-20", -5000),
+    ];
+    const current = { ...chequing, historyFrom: "2026-10-01", historyThrough: TODAY };
+    // A second card the bank reports with nothing on it, as far back as it was asked.
+    const unused = { ...card, historyFrom: "2026-10-01", historyThrough: TODAY };
+    expect(starts(transactions, [current, unused]).length).toBeGreaterThan(0);
+    // With no stretch recorded, an account with no transactions proves nothing.
+    expect(starts(transactions, [current, { ...card }])).toEqual([]);
+  });
+
   test("a recorded stretch is the whole of an account's history: a hole before it is not covered", () => {
     // September's card statement was imported earlier. Then only 2026-12-01 to 2026-12-09
     // was imported: October and November were never held, whatever the first and last

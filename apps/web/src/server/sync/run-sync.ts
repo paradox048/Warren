@@ -135,6 +135,11 @@ async function writeFetched(
         earliest.set(raw.providerAccountId, raw.date);
       }
     }
+    // How far back this fetch reached for any account. An account the provider sent
+    // nothing for was asked about over the same span, and has nothing in it.
+    let reached: IsoDate | undefined;
+    for (const date of earliest.values())
+      if (reached === undefined || date < reached) reached = date;
     const accountIdByProviderId = new Map<string, string>();
     for (const raw of fetched.accounts) {
       const account = await upsertProviderAccount(tx, userId, connectionId, {
@@ -157,9 +162,22 @@ async function writeFetched(
       // sent; if that is later than where the held history stops, the days between were
       // never fetched and the two stay apart. When such a sync sends nothing for the
       // account, there is nothing to say a gap exists, and the stretch is extended.
+      //
+      // A provider may also send older history after the first sync, by the cursor (Plaid
+      // prepares the last month first and the years before it a little later). Together
+      // with what came before, that is everything the provider keeps, so the stretch
+      // then begins at the oldest transaction it sent.
       const sent = earliest.get(raw.providerAccountId);
       const held = account.historyThrough ?? null;
-      const from = (fromTheStart ? sent : undefined) ?? held ?? sent ?? deps.today;
+      const backfilled = !fromTheStart && sent !== undefined && held !== null && sent < held;
+      const heldFrom = (account as { historyFrom?: IsoDate | null }).historyFrom ?? null;
+      // An empty account: complete, with nothing in it, as far back as the fetch reached.
+      const empty =
+        sent === undefined && reached !== undefined && (heldFrom === null || reached < heldFrom)
+          ? reached
+          : undefined;
+      const from =
+        empty ?? (fromTheStart || backfilled ? sent : undefined) ?? held ?? sent ?? deps.today;
       await recordHistory(tx, userId, account.id, {
         from: from > deps.today ? deps.today : from,
         through: deps.today,

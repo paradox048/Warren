@@ -20,6 +20,7 @@ pgdata/
 imports/
 *.ofx
 *.qfx
+*.csv
 
 .DS_Store
 Thumbs.db

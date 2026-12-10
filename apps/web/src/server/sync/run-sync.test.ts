@@ -220,6 +220,40 @@ describe("runSync", () => {
       ]);
     }));
 
+  test("older history that arrives by the cursor moves the start of the history held back", () =>
+    withRollback(async (tx) => {
+      const { userId, connectionId, fake, deps } = await setUp(tx);
+      // As Plaid does it: the last month first, the years before it on a later sync.
+      const recent = history.filter((t) => t.date >= "2026-11-10");
+      const older = history.filter((t) => t.date < "2026-11-10");
+      fake.page(null, { added: recent, removed: [], cursor: "c1", hasMore: false });
+      await runSync(tx, deps, userId, connectionId);
+      expect(await listAccounts(tx, userId)).toMatchObject([
+        { historyFrom: "2026-11-10", historyThrough: TODAY },
+      ]);
+
+      fake.page("c1", { added: older, removed: [], cursor: "c2", hasMore: false });
+      await runSync(tx, deps, userId, connectionId);
+      expect(await listAllTransactions(tx, userId)).toHaveLength(history.length);
+      expect(await listAccounts(tx, userId)).toMatchObject([
+        { historyFrom: "2026-08-10", historyThrough: TODAY },
+      ]);
+    }));
+
+  test("an account the bank sends nothing for is complete as far back as the fetch reached", () =>
+    withRollback(async (tx) => {
+      const { userId, connectionId, fake, deps } = await setUp(tx);
+      fake.accounts = [chequing, { ...chequing, providerAccountId: "acc-unused", name: "Unused" }];
+      const recent = history.filter((t) => t.date >= "2026-11-10");
+      const older = history.filter((t) => t.date < "2026-11-10");
+      fake.page(null, { added: recent, removed: [], cursor: "c1", hasMore: false });
+      await runSync(tx, deps, userId, connectionId);
+      fake.page("c1", { added: older, removed: [], cursor: "c2", hasMore: false });
+      await runSync(tx, deps, userId, connectionId);
+      const unused = (await listAccounts(tx, userId)).find((a) => a.name === "Unused");
+      expect(unused).toMatchObject({ historyFrom: "2026-08-10", historyThrough: TODAY });
+    }));
+
   test("a sync from the start that begins after the held history stops does not join it", () =>
     withRollback(async (tx) => {
       const { userId, connectionId, fake, deps } = await setUp(tx);

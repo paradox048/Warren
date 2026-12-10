@@ -18,7 +18,7 @@ export interface ServerContext {
   today(): IsoDate;
   now(): Date;
   /** Asks the worker to sync a connection. False when one is already waiting. */
-  enqueueSync(job: SyncJob): Promise<boolean>;
+  enqueueSync(job: SyncJob, settle?: boolean): Promise<boolean>;
   /** The key provider tokens are sealed with. Throws a clear message when it is not set. */
   tokenKey(): Buffer;
 }
@@ -70,7 +70,7 @@ const real: ServerContext = {
   },
   today: () => todayIn(),
   now: () => new Date(),
-  enqueueSync: async (job) => enqueueSync(await getBoss(), job),
+  enqueueSync: async (job, settle) => enqueueSync(await getBoss(), job, settle),
   tokenKey: () => loadTokenKey(process.env.TOKEN_ENCRYPTION_KEY),
 };
 

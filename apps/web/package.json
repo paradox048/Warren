@@ -13,6 +13,7 @@
     "user:create": "tsx --env-file-if-exists=../../.env scripts/create-user.ts",
     "demo:seed": "tsx --env-file-if-exists=../../.env scripts/seed-demo.ts",
     "try:plaid": "tsx --env-file-if-exists=../../.env scripts/try-plaid-sandbox.ts",
+    "try:plaid-sync": "tsx --env-file-if-exists=../../.env scripts/try-plaid-sync.ts",
     "try:snaptrade": "tsx --env-file-if-exists=../../.env scripts/try-snaptrade.ts",
     "e2e": "playwright test"
   },

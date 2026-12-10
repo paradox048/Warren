@@ -109,13 +109,17 @@ function coverage(
   for (const account of accounts) {
     if (!account.isSpending) continue;
     const span = spans.get(account.id);
-    if (span === undefined) return null;
     const known = account.historyThrough ?? null;
     const complete = known !== null && known > today ? today : known;
     const recorded = account.historyFrom ?? null;
-    const first = recorded !== null && complete !== null ? recorded : span.first;
+    // A recorded stretch stands on its own: an account can be known complete and empty.
+    // Without one, an account with no transactions proves nothing about any day.
+    if (span === undefined && (recorded === null || complete === null)) return null;
+    const first = recorded !== null && complete !== null ? recorded : (span?.first ?? today);
     const last =
-      complete !== null && (recorded !== null || complete > span.last) ? complete : span.last;
+      complete !== null && (recorded !== null || span === undefined || complete > span.last)
+        ? complete
+        : (span?.last ?? today);
     if (from === null || first > from) from = first;
     if (through === null || last < through) through = last;
   }

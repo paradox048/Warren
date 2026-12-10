@@ -85,7 +85,8 @@ export const POST = defineRoute({
       if (sealed !== null) await reconnect(db, userId, raced.id, sealed, result.providerItemId);
       connectionId = raced.id;
     }
-    await server.enqueueSync({ userId, connectionId });
+    // A new sign-in: the institution may take a few minutes to hand over all its history.
+    await server.enqueueSync({ userId, connectionId }, true);
 
     const connection = (await listConnections(db, userId)).find((c) => c.id === connectionId);
     if (!connection) throw notFound("That connection");
