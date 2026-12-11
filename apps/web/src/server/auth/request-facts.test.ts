@@ -39,4 +39,9 @@ describe("browser summaries", () => {
     ).toBe("Edge on Windows");
     expect(summarizeUserAgent(null)).toBeNull();
   });
+
+  test("name whichever of the two is known when only one is", () => {
+    expect(summarizeUserAgent("Firefox/140.0")).toBe("Firefox");
+    expect(summarizeUserAgent("SomeApp/1.0 (Windows NT 10.0; Win64; x64)")).toBe("Windows");
+  });
 });

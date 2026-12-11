@@ -28,6 +28,9 @@ export const SECURITY_EVENT_TYPES = [
 ] as const;
 export type SecurityEventType = (typeof SECURITY_EVENT_TYPES)[number];
 
+export const isSecurityEventType = (value: string): value is SecurityEventType =>
+  SECURITY_EVENT_TYPES.some((type) => type === value);
+
 export interface SecurityEventInput {
   readonly type: SecurityEventType;
   readonly ip: string | null;
@@ -61,7 +64,10 @@ export async function recordSecurityEvent(
   });
 }
 
-/** The newest first. */
+/**
+ * The newest first. A row whose type this code does not know (written by a newer
+ * version, say) is left out rather than shown under a wrong name.
+ */
 export async function listSecurityEvents(
   db: Executor,
   userId: string,
@@ -79,7 +85,7 @@ export async function listSecurityEvents(
     .where(eq(securityEvents.userId, userId))
     .orderBy(desc(securityEvents.at), desc(securityEvents.id))
     .limit(limit);
-  return rows.map((row) => ({ ...row, type: row.type as SecurityEventType }));
+  return rows.flatMap(({ type, ...row }) => (isSecurityEventType(type) ? [{ ...row, type }] : []));
 }
 
 // --- Export --------------------------------------------------------------------------

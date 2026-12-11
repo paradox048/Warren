@@ -187,7 +187,25 @@ describe("sign-in", () => {
       expect(setCookie).toMatch(/HttpOnly/i);
       expect(setCookie).toMatch(/SameSite=Lax/i);
       expect(setCookie).not.toMatch(/Secure/i);
-      expect(await events(userId)).toEqual(["sign_in", "sign_in_failed"]);
+      await expect.poll(() => events(userId)).toContain("sign_in_failed");
+      expect((await events(userId)).sort()).toEqual(["sign_in", "sign_in_failed"]);
+    }),
+  );
+
+  test(
+    "a wrong password is answered before the failure is recorded",
+    world(async ({ auth, invite, events }) => {
+      const email = unique("timing");
+      const userId = await invite(email);
+      const reply = await new Browser(auth).call("POST", "/sign-in/email", {
+        email,
+        password: "not it at all",
+      });
+      expect(reply.status).toBe(401);
+      // The test's queries run one after another on one connection, so this read lands
+      // before the write the reply did not wait for.
+      expect(await events(userId)).toEqual([]);
+      await expect.poll(() => events(userId)).toEqual(["sign_in_failed"]);
     }),
   );
 
@@ -412,6 +430,31 @@ describe("sessions", () => {
   );
 
   test(
+    "Better Auth's own sign-out routes are off, since they write no security log",
+    world(async ({ auth, invite }) => {
+      const email = unique("builtin");
+      const userId = await invite(email);
+      const here = new Browser(auth);
+      const other = new Browser(auth);
+      for (const b of [here, other]) {
+        await b.call("POST", "/sign-in/email", { email, password: PASSWORD });
+      }
+      for (const path of ["/revoke-session", "/revoke-sessions", "/revoke-other-sessions"]) {
+        const response = await auth.handler(
+          new Request(`${BASE}/api/auth${path}`, {
+            method: "POST",
+            headers: { origin: BASE, "content-type": "application/json", cookie: here.header },
+            body: JSON.stringify({ token: "anything" }),
+          }),
+        );
+        expect(response.status).toBe(404);
+      }
+      expect(await other.userId()).toBe(userId);
+      expect(await here.userId()).toBe(userId);
+    }),
+  );
+
+  test(
     "another user's session cannot be revoked",
     world(async ({ auth, invite }) => {
       const alice = new Browser(auth);
@@ -500,8 +543,15 @@ describe("two-step sign-in", () => {
       await db
         .update(schema.sessions)
         .set({ createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000) });
-      const reply = await browser.call("POST", "/two-factor/enable", { password: PASSWORD });
-      expect(reply).toMatchObject({ status: 403, body: { code: "SESSION_NOT_FRESH" } });
+      for (const path of [
+        "/two-factor/enable",
+        "/two-factor/disable",
+        "/two-factor/generate-backup-codes",
+        "/two-factor/get-totp-uri",
+      ]) {
+        const reply = await browser.call("POST", path, { password: PASSWORD });
+        expect(reply).toMatchObject({ status: 403, body: { code: "SESSION_NOT_FRESH" } });
+      }
       const deletion = await browser.call("POST", "/account/delete", {
         password: PASSWORD,
         confirm: "DELETE",
@@ -590,6 +640,50 @@ describe("deleting an account", () => {
       },
       { providerFails: true },
     ),
+  );
+
+  test(
+    "goes ahead when this server cannot read its stored tokens, and says that instead",
+    world(async ({ invite, db }) => {
+      const removed: string[] = [];
+      const plaid = {
+        ...manualProvider,
+        id: "plaid" as const,
+        remove: async (ref: ConnectionRef) => {
+          removed.push(ref.accessToken ?? "");
+        },
+      };
+      const unreadable = {
+        removedAtProvider: [],
+        notRemoved: [
+          "This server cannot read its stored connection tokens, so it could not end them. Remove Warren's access at each institution yourself: Example Bank.",
+        ],
+      };
+      const cases = [
+        {
+          tokenKey: () => {
+            throw new Error("TOKEN_ENCRYPTION_KEY is not set");
+          },
+          expected: unreadable,
+        },
+        { tokenKey: () => Buffer.alloc(32, 9), expected: unreadable },
+        { tokenKey: () => KEY, expected: { removedAtProvider: ["Example Bank"], notRemoved: [] } },
+      ];
+      for (const [i, { tokenKey, expected }] of cases.entries()) {
+        const email = unique("tokens");
+        const userId = await invite(email);
+        await createConnection(db, userId, {
+          provider: "plaid",
+          institution: "Example Bank",
+          providerItemId: `item-tokens-${i}`,
+          accessTokenEnc: encryptToken("access-sandbox-3", KEY),
+        });
+        const report = await deleteAccount({ db, providerFor: () => plaid, tokenKey }, userId);
+        expect(report).toEqual(expected);
+        expect(await findUserIdByEmail(db, email)).toBeNull();
+      }
+      expect(removed).toEqual(["access-sandbox-3"]);
+    }),
   );
 });
 

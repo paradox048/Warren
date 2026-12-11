@@ -7,7 +7,8 @@
 # required variable that is missing.
 #
 # The web server listens on 127.0.0.1:3000 only. Put a TLS-terminating proxy in front
-# of it and set APP_URL to the https address and TRUST_PROXY=true.
+# of it that appends the caller's address to X-Forwarded-For, and set APP_URL to the
+# https address. TRUST_PROXY is true by default here and must stay true.
 
 x-app-env: &app-env
   DATABASE_URL: postgres://warren:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/warren
@@ -56,7 +57,12 @@ services:
     environment:
       <<: *app-env
       AUTH_SECRET: ${AUTH_SECRET:?set AUTH_SECRET}
-      TRUST_PROXY: ${TRUST_PROXY:-false}
+      TRUST_PROXY: ${TRUST_PROXY:-true}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      # Off unless you mean to open registration: with it on, anyone who can reach the
+      # address can make an account, and RESEND_API_KEY and MAIL_FROM are required.
+      ALLOW_SIGN_UP: ${ALLOW_SIGN_UP:-false}
     ports:
       - "127.0.0.1:3000:3000"
     depends_on:

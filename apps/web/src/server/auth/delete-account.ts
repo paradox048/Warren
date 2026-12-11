@@ -29,6 +29,25 @@ const canRemove = (provider: Provider): provider is Removable =>
 
 const PROVIDER_NAME = { plaid: "Plaid", snaptrade: "SnapTrade" } as const;
 
+/** The key, or null when this server cannot load it. */
+function loadKey(tokenKey: () => Buffer): Buffer | null {
+  try {
+    return tokenKey();
+  } catch {
+    return null;
+  }
+}
+
+/** The stored token, or null when this server cannot read it. */
+function open(sealed: string, key: Buffer | null): string | null {
+  if (!key) return null;
+  try {
+    return decryptToken(sealed, key);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Deletes a user and everything under them. Connections that still hold a token are first
  * removed at the institution, the same way disconnecting one does, so access really ends.
@@ -38,6 +57,9 @@ const PROVIDER_NAME = { plaid: "Plaid", snaptrade: "SnapTrade" } as const;
 export async function deleteAccount(deps: DeletionDeps, userId: string): Promise<DeletionReport> {
   const removedAtProvider: string[] = [];
   const notRemoved: string[] = [];
+  const key = loadKey(deps.tokenKey);
+  // Institutions whose stored token this server could not read, so could not reach.
+  const unreadable: string[] = [];
 
   for (const connection of await listLiveConnections(deps.db, userId)) {
     const source = sourceSchema.safeParse(connection.provider);
@@ -52,14 +74,17 @@ export async function deleteAccount(deps: DeletionDeps, userId: string): Promise
       );
       continue;
     }
+    const sealed = connection.accessTokenEnc;
+    const accessToken = sealed === null ? null : open(sealed, key);
+    if (sealed !== null && accessToken === null) {
+      unreadable.push(connection.institution);
+      continue;
+    }
     try {
       await provider.remove({
         connectionId: connection.id,
         providerItemId: connection.providerItemId,
-        accessToken:
-          connection.accessTokenEnc === null
-            ? null
-            : decryptToken(connection.accessTokenEnc, deps.tokenKey()),
+        accessToken,
       });
       removedAtProvider.push(connection.institution);
     } catch {
@@ -68,6 +93,13 @@ export async function deleteAccount(deps: DeletionDeps, userId: string): Promise
         `${connection.institution}: the institution could not be reached, so it may still list Warren as connected. Remove Warren from its list of connected apps.`,
       );
     }
+  }
+
+  if (unreadable.length > 0) {
+    console.warn("[account] stored connection tokens could not be read for a deleted account");
+    notRemoved.push(
+      `This server cannot read its stored connection tokens, so it could not end them. Remove Warren's access at each institution yourself: ${unreadable.join(", ")}.`,
+    );
   }
 
   // SnapTrade keeps a user record of its own. Warren has no way to delete it yet.

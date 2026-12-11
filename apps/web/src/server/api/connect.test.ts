@@ -170,6 +170,32 @@ describe("connecting an institution", () => {
   );
 
   test(
+    "signing in again to a connection whose token this server cannot read starts afresh",
+    apiTest(async (t) => {
+      const seen = scripted();
+      const connection = await createConnection(t.db, t.alice, {
+        provider: "plaid",
+        institution: "Maple Bank",
+        providerItemId: "item-old",
+        accessTokenEnc: encryptToken("access-old", Buffer.alloc(32, 9)),
+      });
+      const begin = await t.call(beginRoute.POST, "POST", "/connections/begin", {
+        json: { provider: "plaid", connectionId: connection.id },
+      });
+      expect(begin.status).toBe(200);
+      expect(seen.begin).toEqual([
+        { connectionId: connection.id, providerItemId: "item-old", accessToken: null },
+      ]);
+      const done = await t.call(completeRoute.POST, "POST", "/connections/complete", {
+        json: { provider: "plaid", connectionId: connection.id, payload: {} },
+      });
+      expect(done.status).toBe(201);
+      const stored = await getConnectionForSync(t.db, t.alice, connection.id);
+      expect(decryptToken(stored?.accessTokenEnc ?? "", KEY)).toBe("access-test-1");
+    }),
+  );
+
+  test(
     "finishing the same sign-in twice returns the one connection and refreshes its token",
     apiTest(async (t) => {
       let token = "access-test-1";
@@ -372,6 +398,28 @@ describe("connecting an institution", () => {
         ).status,
       ).toBe(200);
       expect(await getConnectionForSync(t.db, t.alice, second.id)).toMatchObject({
+        status: "disconnected",
+        accessTokenEnc: null,
+      });
+
+      // A token sealed with another key: the institution cannot be told, but the
+      // connection is still disconnected here.
+      const unreadable = scripted();
+      const third = await createConnection(t.db, t.alice, {
+        provider: "plaid",
+        institution: "Maple Bank",
+        providerItemId: "item-3",
+        accessTokenEnc: encryptToken("access-old", Buffer.alloc(32, 9)),
+      });
+      expect(
+        (
+          await t.call(connectionRoute.DELETE, "DELETE", `/connections/${third.id}`, {
+            params: { id: third.id },
+          })
+        ).status,
+      ).toBe(200);
+      expect(unreadable.removed).toEqual([]);
+      expect(await getConnectionForSync(t.db, t.alice, third.id)).toMatchObject({
         status: "disconnected",
         accessTokenEnc: null,
       });

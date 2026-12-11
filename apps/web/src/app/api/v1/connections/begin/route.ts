@@ -1,6 +1,7 @@
 import { beginConnectRequestSchema, beginConnectResponseSchema } from "@warren/core";
 import { decryptToken, getConnectionForSync } from "@warren/db";
 import type { ConnectionRef } from "@warren/providers";
+import type { ServerContext } from "@/server/context";
 import { connectableProvider } from "@/server/api/connect";
 import { defineRoute, notFound } from "@/server/api/handler";
 
@@ -18,11 +19,23 @@ export const POST = defineRoute({
         connectionId: connection.id,
         providerItemId: connection.providerItemId,
         accessToken:
-          connection.accessTokenEnc === null
-            ? null
-            : decryptToken(connection.accessTokenEnc, server.tokenKey()),
+          connection.accessTokenEnc === null ? null : readable(connection.accessTokenEnc, server),
       };
     }
     return { session: await provider.beginConnect(userId, existing) };
   },
 });
+
+/**
+ * The stored token, or null when this server cannot read it (sync then asks the user to
+ * sign in again, with code TOKEN_UNREADABLE). With no token the provider starts a fresh
+ * sign-in, and finishing it stores a token this server can read.
+ */
+function readable(sealed: string, server: Pick<ServerContext, "tokenKey">): string | null {
+  const key = server.tokenKey();
+  try {
+    return decryptToken(sealed, key);
+  } catch {
+    return null;
+  }
+}

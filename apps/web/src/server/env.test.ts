@@ -10,6 +10,9 @@ const prod = {
   AUTH_SECRET: SECRET,
   APP_URL: "https://warren.example.com",
   TOKEN_ENCRYPTION_KEY: KEY,
+  TRUST_PROXY: "true",
+  RESEND_API_KEY: "re_test_not_a_real_key",
+  MAIL_FROM: "Warren <warren@example.com>",
 };
 
 describe("environment check", () => {
@@ -73,6 +76,38 @@ describe("environment check", () => {
   test("TRUST_PROXY must be spelled true or false", () => {
     expect(envProblems({ ...prod, TRUST_PROXY: "yes" }, "web")).toHaveLength(1);
     expect(envProblems({ ...prod, TRUST_PROXY: "true" }, "web")).toEqual([]);
+  });
+
+  test("the web server in production needs TRUST_PROXY=true, unless it serves only itself", () => {
+    for (const TRUST_PROXY of [undefined, "false"]) {
+      const problems = envProblems({ ...prod, TRUST_PROXY }, "web");
+      expect(problems).toHaveLength(1);
+      expect(problems[0]).toContain("TRUST_PROXY must be true in production");
+      expect(envProblems({ ...prod, TRUST_PROXY }, "worker")).toEqual([]);
+      expect(envProblems({ ...prod, TRUST_PROXY, NODE_ENV: "development" }, "web")).toEqual([]);
+      for (const APP_URL of [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://[::1]:3000",
+      ]) {
+        expect(envProblems({ ...prod, TRUST_PROXY, APP_URL }, "web")).toEqual([]);
+      }
+    }
+  });
+
+  test("the web server in production needs mail keys while sign-up is allowed", () => {
+    for (const missing of ["RESEND_API_KEY", "MAIL_FROM"]) {
+      for (const ALLOW_SIGN_UP of [undefined, "true"]) {
+        const problems = envProblems({ ...prod, ALLOW_SIGN_UP, [missing]: " " }, "web");
+        expect(problems).toHaveLength(1);
+        expect(problems[0]).toContain("ALLOW_SIGN_UP=false");
+      }
+      expect(envProblems({ ...prod, ALLOW_SIGN_UP: "false", [missing]: undefined }, "web")).toEqual(
+        [],
+      );
+      expect(envProblems({ ...prod, [missing]: undefined }, "worker")).toEqual([]);
+      expect(envProblems({ ...prod, NODE_ENV: "test", [missing]: undefined }, "web")).toEqual([]);
+    }
   });
 
   test("never puts a value in its message", () => {

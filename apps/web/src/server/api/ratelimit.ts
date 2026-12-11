@@ -92,7 +92,8 @@ export const RATE_LIMITS = {
   write: { name: "write", limit: 60, windowMs: MINUTE },
   /**
    * The costly ones: a statement upload (up to 5 MB parsed in memory) and starting or
-   * finishing a connection (each calls Plaid or SnapTrade, which bill and limit us).
+   * finishing a connection (each calls Plaid or SnapTrade, which bill and limit us), and
+   * the data export, which reads every row the user has.
    */
   sensitive: { name: "sensitive", limit: 10, windowMs: MINUTE },
   /** Requests to /api/v1 with no session, per client address. All of them answer 401. */
@@ -105,6 +106,9 @@ export const RATE_LIMITS = {
 
 export type RateLimitTier = keyof typeof RATE_LIMITS;
 
+/** Costly whatever the method, so checked before a read is let through as a read. */
+const SENSITIVE_ANY_METHOD = [/^\/api\/v1\/me\/export\/?$/];
+
 const SENSITIVE_PATHS = [
   /^\/api\/v1\/accounts\/[^/]+\/import\/?$/,
   /^\/api\/v1\/connections\/(?:begin|complete)\/?$/,
@@ -115,6 +119,7 @@ const SENSITIVE_PATHS = [
  * here, not in each route file, so the whole policy can be read in one place.
  */
 export function tierForRequest(method: string, pathname: string): RateLimitTier {
+  if (SENSITIVE_ANY_METHOD.some((pattern) => pattern.test(pathname))) return "sensitive";
   if (method === "GET" || method === "HEAD") return "read";
   return SENSITIVE_PATHS.some((pattern) => pattern.test(pathname)) ? "sensitive" : "write";
 }

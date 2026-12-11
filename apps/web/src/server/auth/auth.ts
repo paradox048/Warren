@@ -167,8 +167,15 @@ export function createAuth(settings: AuthSettings) {
         },
       },
     },
-    // Codes by email or text are not offered; only an authenticator app and backup codes.
-    disabledPaths: ["/two-factor/send-otp", "/two-factor/verify-otp"],
+    disabledPaths: [
+      // Codes by email or text are not offered; only an authenticator app and backup codes.
+      "/two-factor/send-otp",
+      "/two-factor/verify-otp",
+      // Signing devices out goes through /account/sessions, which writes the security log.
+      "/revoke-session",
+      "/revoke-sessions",
+      "/revoke-other-sessions",
+    ],
     plugins: [
       twoFactor({ issuer: "Warren", backupCodeOptions: { amount: 10 } }),
       // After twoFactor, so a sign-in waiting for its second step is not logged as done.

@@ -5,6 +5,8 @@
  * never include its value, so they are safe to show in a host's log.
  */
 
+import { signUpAllowed } from "./mail/mailer";
+
 type Env = Record<string, string | undefined>;
 export type Role = "web" | "worker";
 
@@ -59,10 +61,10 @@ export function envProblems(env: Env, role: Role): string[] {
       );
     }
 
+    let url: URL | null = null;
     if (!set(env.APP_URL)) {
       if (production) problems.push("APP_URL is not set. Give the address people use, https://.");
     } else {
-      let url: URL | null = null;
       try {
         url = new URL(env.APP_URL);
       } catch {
@@ -75,6 +77,26 @@ export function envProblems(env: Env, role: Role): string[] {
         // readable. Only a machine talking to itself is exempt.
         problems.push("APP_URL must start with https:// in production.");
       }
+    }
+
+    // In production the app serves plain http behind a TLS proxy. Unless it believes the
+    // proxy's X-Forwarded-For, every signed-out caller shares one rate-limit bucket, so
+    // one stranger could use up sign-in, the health check and webhooks for everyone.
+    const proxyOff = env.TRUST_PROXY === undefined || env.TRUST_PROXY === "false";
+    if (production && proxyOff && !(url && LOOPBACK.has(url.hostname))) {
+      problems.push(
+        "TRUST_PROXY must be true in production. Warren runs behind a proxy that appends the " +
+          "caller's address to X-Forwarded-For; without it every signed-out caller shares one " +
+          "rate limit, and one of them could lock everyone else out.",
+      );
+    }
+
+    // Checked here so a missing key stops the start, not the first sign-in.
+    if (production && signUpAllowed(env) && !(set(env.RESEND_API_KEY) && set(env.MAIL_FROM))) {
+      problems.push(
+        "RESEND_API_KEY and MAIL_FROM must both be set while sign-up is allowed, or new users " +
+          "could never confirm their address. Set them, or turn sign-up off with ALLOW_SIGN_UP=false.",
+      );
     }
   }
 

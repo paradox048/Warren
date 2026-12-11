@@ -60,8 +60,12 @@ pnpm --filter @warren/web demo:seed    # sign in with DEMO_EMAIL and DEMO_PASSWO
 pnpm --filter @warren/web worker       # background syncs and exchange rates
 ```
 
-Your own user is created with `pnpm --filter @warren/web user:create you@example.com`.
-There is no sign-up page.
+To make your own account, open `/sign-up` and confirm your address from the email it
+sends. In development, with no mail keys set, that email (link included) is printed in
+the server console. Set `ALLOW_SIGN_UP=false` to close sign-up; accounts are then made
+only with `pnpm --filter @warren/web user:create you@example.com`. In production, sign-up
+needs `RESEND_API_KEY` and `MAIL_FROM` to send mail, and the production Compose file
+keeps it off unless you set `ALLOW_SIGN_UP=true` (see docs/deploy.md).
 
 Checks:
 

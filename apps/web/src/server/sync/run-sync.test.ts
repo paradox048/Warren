@@ -524,6 +524,30 @@ describe("runSync", () => {
       );
     }));
 
+  test("a stored token this server cannot read asks for a new sign-in, and is not retried", () =>
+    withRollback(async (tx) => {
+      const { userId, connectionId, fake, deps } = await setUp(tx);
+      const cannotRead: SyncDeps = {
+        ...deps,
+        willRetry: true,
+        decrypt: () => {
+          throw new Error("Unsupported state or unable to authenticate data");
+        },
+      };
+      const outcome = await runSync(tx, cannotRead, userId, connectionId);
+      expect(outcome).toMatchObject({
+        status: "failed",
+        kind: "auth",
+        code: "TOKEN_UNREADABLE",
+        recorded: true,
+      });
+      expect(fake.cursorsSeen).toEqual([]);
+      const stored = await getConnectionForSync(tx, userId, connectionId);
+      expect(stored?.status).toBe("needs_reconnect");
+      expect(stored?.lastErrorReason).toContain("Sign in to it again");
+      expect((await listAlerts(tx, userId)).map((a) => a.type)).toEqual(["needs_reconnect"]);
+    }));
+
   test("the provider receives the decrypted token, and a brokerage's holdings are stored", () =>
     withRollback(async (tx) => {
       const fake = new FakeProvider("snaptrade");

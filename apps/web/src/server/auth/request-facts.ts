@@ -54,7 +54,8 @@ export function summarizeUserAgent(userAgent: string | null | undefined): string
   const browser = BROWSERS.find(([pattern]) => pattern.test(userAgent))?.[1];
   const system = SYSTEMS.find(([pattern]) => pattern.test(userAgent))?.[1];
   if (browser && system) return `${browser} on ${system}`;
-  if (browser || system) return (browser ?? system) as string;
+  const either = browser ?? system;
+  if (either) return either;
   if (/^(curl|Wget|node|undici)/i.test(userAgent)) return "Command-line tool";
   return "Unknown browser";
 }

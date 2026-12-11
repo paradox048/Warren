@@ -30,6 +30,12 @@ describe("client address", () => {
     expect(clientAddress(from("::ffff:203.0.113.7"), trusted)).toBe("203.0.113.7");
   });
 
+  test("drops the brackets and port around an IPv6 address", () => {
+    expect(clientAddress(from("[2001:db8:1:2::1]:443"), trusted)).toBe("2001:0db8:0001:0002::/64");
+    expect(clientAddress(from("[2001:db8:1:2::1]"), trusted)).toBe("2001:0db8:0001:0002::/64");
+    expect(clientAddress(from("[::ffff:203.0.113.7]:443"), trusted)).toBe("203.0.113.7");
+  });
+
   test("groups IPv6 by its /64 network", () => {
     const a = clientAddress(from("2001:db8:1:2:aaaa::1"), trusted);
     const b = clientAddress(from("2001:DB8:1:2:bbbb:cccc:dddd:eeee"), trusted);

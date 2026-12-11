@@ -2,12 +2,12 @@
 
 import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
 import { verifyEmail } from "@/components/account/auth-client";
 import { AuthFrame, Done, FormError } from "@/components/account/form-parts";
+import { useLinkToken } from "@/components/account/use-link-token";
 
 export function VerifyEmail() {
-  const token = useSearchParams().get("token");
+  const token = useLinkToken();
   // Runs once per token: the link works only once, so it is never asked again by itself.
   const result = useQuery({
     queryKey: ["verify-email", token],

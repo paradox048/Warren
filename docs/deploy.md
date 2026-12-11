@@ -15,7 +15,10 @@ POSTGRES_PASSWORD=...           # openssl rand -base64 24
 AUTH_SECRET=...                 # openssl rand -base64 32
 TOKEN_ENCRYPTION_KEY=...        # openssl rand -base64 32
 APP_URL=https://warren.example.com
-TRUST_PROXY=true
+# Only to let strangers make accounts; then both mail settings are required too.
+# ALLOW_SIGN_UP=true
+# RESEND_API_KEY=...
+# MAIL_FROM=Warren <hello@example.com>
 VARS
 chmod 600 ~/warren.env
 
@@ -45,7 +48,9 @@ includes a value.
 | `AUTH_SECRET` | web | At least 32 characters. Changing it signs everyone out |
 | `APP_URL` | web | The address people use. Must be `https://` in production, except `http://localhost` for a trial on the machine itself |
 | `TOKEN_ENCRYPTION_KEY` | worker; web when a provider is set up | 32 random bytes in base64 |
-| `TRUST_PROXY` | web | `true` only behind a proxy that writes `X-Forwarded-For` (see below). Default `false` |
+| `TRUST_PROXY` | web | Must be `true` in production, behind a proxy that appends to `X-Forwarded-For` (see below). Only an `APP_URL` on the machine itself (`localhost`, `127.0.0.1`, `[::1]`) may leave it off. Compose sets `true` |
+| `ALLOW_SIGN_UP` | web | `false` turns the sign-up page off; accounts are then made with `pnpm user:create`. Compose sets `false`. With it on, a public instance is open registration: anyone who can reach the address can make an account |
+| `RESEND_API_KEY`, `MAIL_FROM` | web | Mail through Resend, for address confirmation and password resets. `MAIL_FROM` is an address on a domain verified there. Both are required in production while sign-up is on. Without them and with sign-up off, no mail is sent, so nobody can reset a forgotten password by email |
 | `PLAID_CLIENT_ID`, `PLAID_SECRET`, `PLAID_ENV`, `PLAID_REDIRECT_URI` | web, worker | Optional. Without them the bank connect button is hidden |
 | `SNAPTRADE_CLIENT_ID`, `SNAPTRADE_CONSUMER_KEY` | web, worker | Optional. Without them the brokerage connect button is hidden |
 
@@ -61,8 +66,8 @@ certificate in front of it (Caddy, nginx, a cloud load balancer) and forward to
 - Set `APP_URL` to the `https://` address. The server then sends
   `Strict-Transport-Security`, and sign-in cookies are marked `Secure`.
 - Pass the `Host` header through unchanged.
-- Set `TRUST_PROXY=true` if, and only if, the proxy appends the client's address to
-  `X-Forwarded-For` (Caddy and nginx with `$proxy_add_x_forwarded_for` both do).
+- Make sure the proxy appends the client's address to `X-Forwarded-For` (Caddy does,
+  and nginx with `$proxy_add_x_forwarded_for`), and keep `TRUST_PROXY=true`.
 
 ### TRUST_PROXY
 
@@ -70,9 +75,11 @@ Requests without a session, webhooks and the health check are rate-limited by th
 address they came from. The app cannot see the network connection, only headers, and
 any client can write `X-Forwarded-For` itself. So:
 
-- `TRUST_PROXY=false` (the default): the header is ignored and every caller without a
-  session shares one allowance. Nobody can dodge a limit, but one noisy caller can use
-  up the allowance for everyone signed out, and for webhooks.
+- `TRUST_PROXY=false` (the app's default outside Compose): the header is ignored and
+  every caller without a session shares one allowance. Nobody can dodge a limit, but one
+  caller can use up the allowance for everyone signed out (sign-in, five a minute), for
+  webhooks and for the health check. So the web server will not start in production
+  with it off, unless `APP_URL` is on the machine itself.
 - `TRUST_PROXY=true`: the last entry in `X-Forwarded-For`, the one your proxy wrote, is
   the address. This assumes exactly one proxy. Behind two (a CDN in front of a load
   balancer) the last entry is the CDN's, and everyone shares its allowance. Never set it

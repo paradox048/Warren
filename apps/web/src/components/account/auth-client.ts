@@ -175,7 +175,17 @@ export const startTwoFactor = (password: string) =>
   call(
     "/two-factor/enable",
     { method: "POST", body: { password } },
-    z.object({ totpURI: z.string(), backupCodes: z.array(z.string()) }),
+    z.object({ totpURI: z.string(), backupCodes: z.array(z.string()) }).transform((value, ctx) => {
+      // The key the user types into an authenticator app, taken from the setup address.
+      const secret = URL.canParse(value.totpURI)
+        ? new URL(value.totpURI).searchParams.get("secret")
+        : null;
+      if (!secret) {
+        ctx.addIssue({ code: "custom", message: "The setup address has no key." });
+        return z.NEVER;
+      }
+      return { ...value, secret };
+    }),
   );
 
 export const confirmTwoFactor = (code: string) =>

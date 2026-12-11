@@ -83,6 +83,14 @@ describe("the limiter", () => {
     expect(tierForRequest("POST", "/api/v1/connections/begin")).toBe("sensitive");
     expect(tierForRequest("POST", "/api/v1/connections/complete")).toBe("sensitive");
   });
+
+  test("puts the data export in the tight tier whatever the method", () => {
+    for (const method of ["GET", "HEAD", "POST"]) {
+      expect(tierForRequest(method, "/api/v1/me/export")).toBe("sensitive");
+      expect(tierForRequest(method, "/api/v1/me/export/")).toBe("sensitive");
+    }
+    expect(tierForRequest("GET", "/api/v1/me")).toBe("read");
+  });
 });
 
 describe("routes are limited", () => {

@@ -137,7 +137,7 @@ export function PasswordSection() {
 
 // --- Two-step sign-in ----------------------------------------------------------------
 
-type Setup = { totpURI: string; backupCodes: string[] };
+type Setup = { totpURI: string; secret: string; backupCodes: string[] };
 
 export function TwoStepSection() {
   const queryClient = useQueryClient();
@@ -193,7 +193,6 @@ export function TwoStepSection() {
   }
 
   if (setup) {
-    const key = new URL(setup.totpURI).searchParams.get("secret") ?? "";
     return (
       <Section label="Two-step sign-in" title="Set up your authenticator app">
         <ol className="m-0 flex max-w-[620px] flex-col gap-3 pl-5">
@@ -203,7 +202,7 @@ export function TwoStepSection() {
               className="mt-1 block rounded-control bg-ground px-3 py-2 break-all"
               data-testid="setup-key"
             >
-              {key.replace(/(.{4})/g, "$1 ").trim()}
+              {setup.secret.replace(/(.{4})/g, "$1 ").trim()}
             </code>
             <span className="text-[13px] text-muted">
               Some apps take the whole setup address instead:{" "}
@@ -398,7 +397,8 @@ export function DataSection() {
     link.href = url;
     link.download = `warren-export-${result.value.day}.json`;
     link.click();
-    URL.revokeObjectURL(url);
+    // Revoked a moment later: some browsers cancel a download whose address is gone.
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     setState({ kind: "idle" });
   }
   return (

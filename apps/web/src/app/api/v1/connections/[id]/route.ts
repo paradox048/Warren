@@ -23,24 +23,27 @@ export const DELETE = defineRoute({
   output: okSchema,
   handle: async ({ db, userId, params, query, server }) => {
     // The institution is told to forget the connection too, so access really ends and
-    // not just Warren's copy of the token. If it cannot be reached, disconnecting here
-    // still goes ahead: the token is deleted either way.
+    // not just Warren's copy of the token. If it cannot be reached, or this server cannot
+    // read the stored token, disconnecting here still goes ahead: the token is deleted
+    // either way.
     const connection = await getConnectionForSync(db, userId, params.id);
     if (!connection) throw notFound("That connection");
     const source = sourceSchema.safeParse(connection.provider);
     const provider = source.success ? providerFor(source.data) : null;
     if (provider && "remove" in provider && typeof provider.remove === "function") {
       const remove = provider.remove as (ref: ConnectionRef) => Promise<void>;
-      await remove({
-        connectionId: connection.id,
-        providerItemId: connection.providerItemId,
-        accessToken:
-          connection.accessTokenEnc === null
-            ? null
-            : decryptToken(connection.accessTokenEnc, server.tokenKey()),
-      }).catch(() =>
-        console.warn("[connections] the institution could not be told about a disconnect"),
-      );
+      try {
+        await remove({
+          connectionId: connection.id,
+          providerItemId: connection.providerItemId,
+          accessToken:
+            connection.accessTokenEnc === null
+              ? null
+              : decryptToken(connection.accessTokenEnc, server.tokenKey()),
+        });
+      } catch {
+        console.warn("[connections] the institution could not be told about a disconnect");
+      }
     }
     const done =
       query.purge === "true"

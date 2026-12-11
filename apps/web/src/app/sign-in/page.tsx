@@ -26,6 +26,7 @@ export default function SignInPage() {
   const queryClient = useQueryClient();
   const [state, setState] = useState<State>({ kind: "idle" });
   // Left by Settings after an account is deleted: what could not be removed elsewhere.
+  // It stays until the next sign-in attempt in this tab, so it never greets another account.
   const deletion = readDeletionReport(
     useSyncExternalStore(
       noSubscription,
@@ -36,13 +37,13 @@ export default function SignInPage() {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    sessionStorage.removeItem(DELETION_REPORT_KEY);
     const form = new FormData(event.currentTarget);
     const email = String(form.get("email") ?? "").trim();
     setState({ kind: "busy" });
     const result = await signIn(email, String(form.get("password") ?? ""));
     switch (result.kind) {
       case "signed-in":
-        sessionStorage.removeItem(DELETION_REPORT_KEY);
         queryClient.clear();
         router.replace("/");
         return;

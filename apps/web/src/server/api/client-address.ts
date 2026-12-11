@@ -49,8 +49,12 @@ export function clientAddress(
   if (!trustsProxy(env)) return SHARED_ADDRESS;
   const forwarded = request.headers.get("x-forwarded-for");
   let address = (forwarded?.split(",").at(-1) ?? "").trim().toLowerCase();
-  // An IPv4 address may arrive with a port, or mapped into IPv6.
-  address = address.replace(/^::ffff:(?=\d+\.)/, "").replace(/^(\d+\.\d+\.\d+\.\d+):\d+$/, "$1");
+  // An IPv6 address may arrive in brackets with a port; an IPv4 one with a port, or
+  // mapped into IPv6.
+  address = address
+    .replace(/^\[([^\]]+)\](?::\d+)?$/, "$1")
+    .replace(/^::ffff:(?=\d+\.)/, "")
+    .replace(/^(\d+\.\d+\.\d+\.\d+):\d+$/, "$1");
   if (isIPv4(address)) return address;
   // A dotted IPv4 tail inside IPv6 is rare enough to count as one address.
   if (isIPv6(address)) return address.includes(".") ? address : ipv6Network(address);

@@ -1,8 +1,8 @@
 "use client";
 
+import { useLinkToken } from "@/components/account/use-link-token";
 import { SubmitButton } from "@/components/account/submit-button";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { resetPassword } from "@/components/account/auth-client";
 import {
@@ -18,7 +18,7 @@ type State =
   { kind: "idle" } | { kind: "busy" } | { kind: "failed"; message: string } | { kind: "done" };
 
 export function ResetPasswordForm() {
-  const token = useSearchParams().get("token");
+  const token = useLinkToken();
   const [state, setState] = useState<State>({ kind: "idle" });
 
   if (!token) {

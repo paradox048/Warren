@@ -16,16 +16,15 @@ RUN corepack enable
 WORKDIR /app
 
 # --- Every dependency, for the build ------------------------------------------------
-# Install scripts stay off, as pnpm-workspace.yaml sets. esbuild (under tsx and
-# drizzle-kit) asks for one, but its binary comes from a platform package, so the
-# refusal is not made an error here.
+# Install scripts stay off, as allowBuilds in pnpm-workspace.yaml sets. esbuild (under
+# tsx and drizzle-kit) does not need its script: its binary comes from a platform package.
 FROM base AS deps
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/web/package.json apps/web/
 COPY packages/core/package.json packages/core/
 COPY packages/db/package.json packages/db/
 COPY packages/providers/package.json packages/providers/
-RUN pnpm install --frozen-lockfile --config.strict-dep-builds=false
+RUN pnpm install --frozen-lockfile
 
 # --- The Next build, as a standalone server -----------------------------------------
 FROM deps AS build
@@ -55,7 +54,7 @@ COPY apps/web/package.json apps/web/
 COPY packages/core/package.json packages/core/
 COPY packages/db/package.json packages/db/
 COPY packages/providers/package.json packages/providers/
-RUN pnpm install --frozen-lockfile --prod --config.strict-dep-builds=false
+RUN pnpm install --frozen-lockfile --prod
 COPY tsconfig.base.json ./
 COPY packages/core packages/core
 COPY packages/db packages/db

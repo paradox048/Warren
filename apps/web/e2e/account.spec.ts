@@ -1,12 +1,14 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 
 /**
  * A new account from sign-up to deletion: confirm the address from the emailed link, sign
- * in, change the password, sign out, reset a forgotten password, then delete it all. The
- * app must write its mail to MAIL_OUTBOX_DIR, which playwright.config.ts sets.
+ * in, change the password, sign out, reset a forgotten password, then delete it all. And
+ * two-step sign-in, with the app's codes and with backup codes. The app must write its
+ * mail to MAIL_OUTBOX_DIR, which playwright.config.ts sets.
  */
 
 const outbox = process.env.MAIL_OUTBOX_DIR ?? "";
@@ -56,6 +58,79 @@ async function signIn(page: Page, email: string, password: string) {
   await page.getByRole("button", { name: "Sign in" }).click();
 }
 
+const HOME = "Add an account to see where you stand.";
+
+/** Signs up and confirms the address from the email, then signs in. */
+async function newAccount(page: Page, email: string, password: string) {
+  await page.goto("/sign-up");
+  await page.getByLabel("Name").fill("Test Person");
+  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByLabel("Type the password again").fill(password);
+  await page.getByRole("button", { name: "Create account" }).click();
+  await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
+
+  await page.goto(await linkFrom(email, /Confirm/));
+  await expect(page.getByRole("heading", { name: "Address confirmed" })).toBeVisible();
+
+  await signIn(page, email, password);
+  await expect(page.getByRole("heading", { level: 1, name: HOME })).toBeVisible();
+}
+
+/** RFC 6238: what an authenticator app shows for `base32` at `at`. */
+function totp(base32: string, at = Date.now()): string {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const bits = [...base32.replace(/[\s=]+/g, "").toUpperCase()]
+    .map((c) => alphabet.indexOf(c).toString(2).padStart(5, "0"))
+    .join("");
+  const key = Buffer.from((bits.match(/.{8}/g) ?? []).map((byte) => parseInt(byte, 2)));
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(at / 30_000)));
+  const hash = createHmac("sha1", key).update(counter).digest();
+  const offset = (hash.at(-1) ?? 0) & 15;
+  return String((hash.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).padStart(6, "0");
+}
+
+/** A 6-digit code the app would not accept now: none of the last, current or next. */
+function wrongCode(base32: string): string {
+  const near = [-30_000, 0, 30_000].map((shift) => totp(base32, Date.now() + shift));
+  for (let n = 0; ; n++) {
+    const code = String(n).padStart(6, "0");
+    if (!near.includes(code)) return code;
+  }
+}
+
+/**
+ * Forgets Better Auth's sign-in counts. In development every browser shares one address,
+ * and the specs together sign in more often than its limit of five a minute.
+ */
+function clearSignInLimits(): void {
+  execFileSync(
+    process.execPath,
+    [
+      "node_modules/tsx/dist/cli.mjs",
+      "--env-file-if-exists=../../.env",
+      "scripts/e2e-clear-limits.ts",
+    ],
+    { stdio: "inherit" },
+  );
+}
+
+/** Answers the second step of signing in with `code`, as an app code or a backup code. */
+async function secondStep(page: Page, code: string, method: "app" | "backup") {
+  await expect(page.getByRole("heading", { level: 1, name: "Two-step sign-in" })).toBeVisible();
+  if (method === "backup")
+    await page.getByRole("button", { name: "Use a backup code instead" }).click();
+  const label = method === "app" ? "Code from the app" : "Backup code";
+  await page.getByLabel(label).filter({ visible: true }).fill(code);
+  await page.getByRole("button", { name: "Continue" }).click();
+}
+
+const signOut = async (page: Page) => {
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await expect(page).toHaveURL(/\/sign-in$/);
+};
+
 test("sign up, confirm, change and reset the password, then delete the account", async ({
   page,
 }) => {
@@ -65,21 +140,7 @@ test("sign up, confirm, change and reset the password, then delete the account",
   const third = randomBytes(12).toString("base64url");
 
   // Sign up. No session until the address is confirmed.
-  await page.goto("/sign-up");
-  await page.getByLabel("Name").fill("Test Person");
-  await page.getByLabel("Email").fill(email);
-  await page.getByLabel("Password", { exact: true }).fill(first);
-  await page.getByLabel("Type the password again").fill(first);
-  await page.getByRole("button", { name: "Create account" }).click();
-  await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
-
-  await page.goto(await linkFrom(email, /Confirm/));
-  await expect(page.getByRole("heading", { name: "Address confirmed" })).toBeVisible();
-
-  await signIn(page, email, first);
-  await expect(
-    page.getByRole("heading", { level: 1, name: "Add an account to see where you stand." }),
-  ).toBeVisible();
+  await newAccount(page, email, first);
 
   // Change the password on Settings.
   await page.getByRole("link", { name: "Settings", exact: true }).click();
@@ -134,4 +195,50 @@ test("sign up, confirm, change and reset the password, then delete the account",
   await expect(page.getByRole("main").getByRole("alert")).toHaveText(
     "That email and password do not match an account.",
   );
+});
+
+test("two-step sign-in asks for a code, refuses a wrong one, and takes each backup code once", async ({
+  page,
+}) => {
+  clearSignInLimits();
+  const email = `twostep-${randomBytes(6).toString("hex")}@warren.test`;
+  const password = randomBytes(12).toString("base64url");
+  await newAccount(page, email, password);
+
+  // Turn it on: the setup key goes into the app, and a code from it confirms.
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  const twoStep = page.getByRole("region", { name: "Two-step sign-in" });
+  await twoStep.getByLabel("Your password").fill(password);
+  await twoStep.getByRole("button", { name: "Set up two-step sign-in" }).click();
+  const key = (await twoStep.getByTestId("setup-key").textContent()) ?? "";
+  const backupCodes = await twoStep
+    .getByRole("list", { name: "Backup codes" })
+    .getByRole("listitem")
+    .allTextContents();
+  expect(backupCodes.length).toBeGreaterThan(0);
+  const [backup = ""] = backupCodes;
+  await twoStep.getByLabel("Code from the app").fill(totp(key));
+  await twoStep.getByRole("button", { name: "Turn on two-step sign-in" }).click();
+  await expect(twoStep.getByText(/^Two-step sign-in is on\./)).toBeVisible();
+  await signOut(page);
+
+  // The password alone is not enough; a wrong code is refused, the right one signs in.
+  await signIn(page, email, password);
+  await secondStep(page, wrongCode(key), "app");
+  await expect(page.getByRole("main").getByRole("alert")).toBeVisible();
+  await expect(page).toHaveURL(/\/two-factor$/);
+  await page.getByLabel("Code from the app").filter({ visible: true }).fill(totp(key));
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: HOME })).toBeVisible();
+  await signOut(page);
+
+  // A backup code works once.
+  await signIn(page, email, password);
+  await secondStep(page, backup, "backup");
+  await expect(page.getByRole("heading", { level: 1, name: HOME })).toBeVisible();
+  await signOut(page);
+  await signIn(page, email, password);
+  await secondStep(page, backup, "backup");
+  await expect(page.getByRole("main").getByRole("alert")).toBeVisible();
+  await expect(page).toHaveURL(/\/two-factor$/);
 });

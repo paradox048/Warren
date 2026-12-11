@@ -22,8 +22,16 @@ export interface AccountPluginOptions {
   readonly passwordChanged: (user: { email: string; name: string }) => void;
 }
 
-/** Changes that need a recent sign-in, on top of the password they already ask for. */
-const NEEDS_FRESH_SESSION = new Set(["/two-factor/enable", "/two-factor/disable"]);
+/**
+ * Changes, and reads of the two-step secret or new backup codes, that need a recent
+ * sign-in on top of the password they already ask for.
+ */
+const NEEDS_FRESH_SESSION = new Set([
+  "/two-factor/enable",
+  "/two-factor/disable",
+  "/two-factor/generate-backup-codes",
+  "/two-factor/get-totp-uri",
+]);
 /** Where a successful call hands out a new, fully signed-in session. */
 const SIGN_IN_PATHS = new Set([
   "/sign-in/email",
@@ -214,10 +222,21 @@ export function accountPlugin(options: AccountPluginOptions) {
               returned.statusCode === 401 &&
               body.success
             ) {
-              const found = await ctx.context.internalAdapter.findUserByEmail(
-                body.data.email.toLowerCase(),
+              // Not awaited: a reply that waited for the lookup and the write would take
+              // longer when the address has an account, and so give that away.
+              const { internalAdapter } = ctx.context;
+              const headers = headersOf(ctx);
+              const record = async () => {
+                const found = await internalAdapter.findUserByEmail(body.data.email.toLowerCase());
+                if (found) await options.log(found.user.id, "sign_in_failed", headers);
+              };
+              ctx.context.runInBackground(
+                record().catch((error: unknown) => {
+                  console.error(
+                    `[auth] A failed sign-in was not recorded: ${error instanceof Error ? error.name : "error"}`,
+                  );
+                }),
               );
-              if (found) await options.log(found.user.id, "sign_in_failed", headersOf(ctx));
             }
           }),
         },

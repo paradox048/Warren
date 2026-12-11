@@ -40,7 +40,9 @@ genuine one can only ask Warren to fetch again from the provider; nothing in its
 believed.
 
 **Abusive clients.** Every API route is rate-limited: signed-in users by account,
-everything else (signed-out requests, webhooks, the health check) by address. Request
+everything else (signed-out requests, webhooks, the health check) by address. In
+production the web server will not start unless it reads the address from its proxy
+(`TRUST_PROXY=true`), so one signed-out caller cannot use up everyone's allowance. Request
 bodies are refused past a size limit before they are held in memory. Sign-in has its own
 limits in Better Auth.
 

@@ -35,6 +35,15 @@ describe("security events", () => {
       expect(listed.every((e) => e.userAgent === "Firefox on Linux")).toBe(true);
       expect(await listSecurityEvents(tx, mallory, 5)).toHaveLength(1);
     }));
+
+  test("leaves out a row whose type is not known, instead of failing the list", () =>
+    withRollback(async (tx) => {
+      const alice = await createTestUser(tx, "alice");
+      await recordSecurityEvent(tx, alice, { type: "sign_in", ip: null, userAgent: null });
+      await tx.insert(securityEvents).values({ userId: alice, type: "from_a_newer_version" });
+      const listed = await listSecurityEvents(tx, alice);
+      expect(listed.map((e) => e.type)).toEqual(["sign_in"]);
+    }));
 });
 
 describe("export", () => {

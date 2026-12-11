@@ -87,13 +87,35 @@ export async function runSync(
   if (!connection) return { status: "not_found" };
   if (connection.status === "disconnected") return { status: "disconnected" };
 
+  let accessToken: string | null = null;
+  if (connection.accessTokenEnc !== null) {
+    try {
+      accessToken = deps.decrypt(connection.accessTokenEnc);
+    } catch {
+      // Trying again with the same key cannot help (a lost or changed
+      // TOKEN_ENCRYPTION_KEY, say). A new sign-in stores a token this key can read.
+      const unreadable = new ProviderError(
+        "auth",
+        "TOKEN_UNREADABLE",
+        "This server cannot read the sign-in it saved for this connection. Sign in to it again to keep it updating.",
+      );
+      return recordFailure(
+        db,
+        deps,
+        userId,
+        connectionId,
+        unreadable,
+        connection.consecutiveFailures,
+      );
+    }
+  }
+
   let fetched: Fetched;
   try {
     const ref: ConnectionRef = {
       connectionId,
       providerItemId: connection.providerItemId,
-      accessToken:
-        connection.accessTokenEnc === null ? null : deps.decrypt(connection.accessTokenEnc),
+      accessToken,
     };
     fetched = await fetchAll(deps.provider, ref, connection.cursor);
   } catch (error) {
