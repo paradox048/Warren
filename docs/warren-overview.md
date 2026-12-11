@@ -853,7 +853,7 @@ were wrong in the same way as the code.
 
 ## 11. Key design decisions
 
-The full log, numbered 1 to 68, is in
+The full log, numbered 1 to 71, is in
 [engineering design section 19](engineering-design.md#19-decision-log). These are the
 ones most worth being able to explain.
 
@@ -993,7 +993,7 @@ Old passages were corrected in place or given a pointer to the later rule, not r
 | Plan M4, M8, M9, showcase track | `pnpm db:migrate`, `seed.ts`, `pnpm test:integration`, `pnpm demo`, README screenshots | Each carries a note with the real command. Screenshots are marked not done |
 | Plan, status table | M8 and M9 "not done: need keys" | Updated, with a row for the work after M10 |
 | Engineering design header | "Status: awaiting review" | Updated |
-| Engineering design decision log | Ended at 57 | Decisions 58 to 68 added |
+| Engineering design decision log | Ended at 57 | Decisions 58 to 71 added |
 | Spec 13.11 | No `GET /today` | Added |
 
 Still out of date, left as history:
