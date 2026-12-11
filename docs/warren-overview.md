@@ -816,7 +816,7 @@ per-address rate limit on the webhook routes.
 | API routes | Happy path, validation and wrong-user tests; a walk of every route file | `apps/web/src/server/api/routes.test.ts`, `connect.test.ts` |
 | Browser journey | Playwright against a real server and database | `apps/web/e2e/journey.spec.ts` |
 
-Counts at the latest commit: 776 tests (core 378, providers 132, db 76, web 190).
+Counts at the latest commit: 779 tests (core 381, providers 132, db 76, web 190).
 
 Tests force both adapters off, so they never call a real institution whatever is in `.env`.
 
@@ -901,7 +901,7 @@ ones most worth being able to explain.
 | Demo household | A synthetic twelve-month Canadian household, generated from a fixed seed relative to today. Every name and figure is made up |
 | Phone app | Not started. The folder is reserved |
 
-Tests: 776 (core 378, providers 132, db 76, web 190).
+Tests: 779 (core 381, providers 132, db 76, web 190).
 
 ### 12.2 What has met a real service, exactly
 
@@ -921,19 +921,13 @@ Tests: 776 (core 378, providers 132, db 76, web 190).
 
 The spec's definition of done has six points. Points 1 to 5 need the founder's real CIBC
 and Questrade connections and are not met. Point 6 (the suites pass) holds at the latest
-commit: 776 tests.
+commit: 779 tests.
 
 ### 12.4 Git state
 
-- 22 commits. Branch `m11-iterate` has three commits beyond `main`:
-  1. "Second income in the sum, statement history that counts, and a way forward from
-     every broken connection"
-  2. "Fix the third review's findings; move SnapTrade to its current API; sandbox trial
-     scripts"
-  3. "Run the whole pipeline against Plaid's sandbox and fix what it showed"
-- The working tree is clean apart from this round of documentation edits.
-- `main` matches the local copy of `origin/main`. The three commits on `m11-iterate` are
-  not on `main`.
+- `main` is pushed to GitHub at "Bring the docs back in line with the code".
+- Branch `m12-iterate` holds the round after that (refunds are not pay, habits are
+  proposed, a retired provider address is not retried). It is not merged or pushed.
 
 ### 12.5 Known limits
 
@@ -956,8 +950,8 @@ Shown by the Plaid sandbox run and still open:
 
 | Limit | Detail |
 |---|---|
-| A recurring refund can be taken for income | A refund that repeats is a regular inflow to the detector, and as income it can set payday |
-| Habitual fixed-amount purchases are detected as subscriptions | The same amount at the same merchant on a regular rhythm passes the detector, whether or not it is a subscription |
+| Habits are told from subscriptions only where a category exists | A fixed monthly meal, grocery or travel charge is proposed for the user to confirm, but only Plaid sends a category. From a statement file it is still counted |
+| Money back is recognised by its wording | A repeating refund is not income when its description says refund, reversal, rebate or similar. One with no such word could still be taken for pay |
 | Transfer pairing was not exercised | The sandbox run did not exercise it, so pairing has still only met synthetic data |
 | A health savings account maps to plain savings | Warren has no account type or registered type for it |
 

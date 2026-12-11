@@ -977,6 +977,9 @@ Phase 3 decision, but the cost structure is fixed by this design.
 | 66 | The SnapTrade adapter uses the current API: `accounts/all`, `positions/all`, `balances/v2` and `DELETE /connection` | Found by running against the live service: the addresses the adapter was first written to had been retired |
 | 67 | Trial scripts exercise the adapters against the sandbox with a throwaway user and clean up after themselves | Unit tests on documented responses had already been wrong once; a real run is the check, and it must leave nothing behind |
 | 68 | TypeScript stays on 6.0.3 | typescript-eslint does not support 7.0 yet (see decision 38) |
+| 69 | A deposit worded as money back (refund, reversal, rebate, reimbursement) is never income | The regular pay sets the day Home counts to. In the Plaid sandbox run a monthly airline refund became payday |
+| 70 | A fixed, regular charge in a food, drink, grocery or travel category is proposed for review, not counted, unless the merchant is on the known list | Nothing obliges the next one. Counting it would shrink "left to spend" for a habit. Asking once is cheaper than being wrong every period |
+| 71 | A sync that fails because the provider retired an address is recorded at once and not retried | Trying again cannot help; only a new version of Warren can |
 
 ## Research on the home screen framing (2026-12-09)
 

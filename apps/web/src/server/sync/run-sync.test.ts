@@ -469,6 +469,14 @@ describe("runSync", () => {
         recorded: true,
         consecutiveFailures: 4,
       });
+
+      // Nor is an address the provider has retired: trying again cannot help.
+      fake.failAlways = new ProviderError("temporary", "ENDPOINT_RETIRED", "Needs an update.");
+      expect(await runSync(tx, { ...deps, willRetry: true }, userId, connectionId)).toMatchObject({
+        code: "ENDPOINT_RETIRED",
+        recorded: true,
+        consecutiveFailures: 5,
+      });
     }));
 
   test("a sync that finishes after the user disconnected changes nothing", () =>

@@ -92,6 +92,25 @@ const BILL_WORDS =
 const BILL_PAYMENT_STYLE = /\b(PRE-?AUTHORIZED|BILL PAY(MENT)?|E-TRANSFER)\b/;
 const BILL_CATEGORIES = /RENT|UTILIT|LOAN|INSURANCE|MORTGAGE|TAX/;
 
+/**
+ * Money coming back, not money earned. A refund that happens to repeat must never be
+ * taken for pay: the regular pay sets the day Home counts to.
+ */
+const MONEY_BACK =
+  /\b(REFUNDS?|REFUNDED|REVERSALS?|REVERSED|RETURNS?|REBATES?|CASH ?BACK|REIMBURSE\w*|CHARGEBACK|ADJUSTMENT)\b/;
+
+/**
+ * Spending done in person, by habit: meals, coffee, groceries, trips. The same order on
+ * the same day each month looks exactly like a subscription, but nothing obliges the
+ * next one. Such a series is proposed for the user to confirm, never counted unasked.
+ */
+const HABIT_CATEGORIES = /FOOD|DRINK|RESTAURANT|DINING|GROCER|COFFEE|TRAVEL/;
+
+function isHabit(group: Group, sample: Transaction): boolean {
+  if (group.direction !== "outflow" || knownMerchant(group.merchant)) return false;
+  return sample.category !== null && HABIT_CATEGORIES.test(sample.category.toUpperCase());
+}
+
 /** A fixed commitment (bill) or something the user could cancel (subscription)? */
 function classifyOutflow(merchant: string, sample: Transaction): SeriesKind {
   const known = knownMerchant(merchant);
@@ -163,7 +182,11 @@ function buildGroups(input: DetectInput): Group[] {
 
     if (t.amount < 0) {
       put(t, "outflow", t.merchant, null);
-    } else if (account.isSpending && account.type !== "credit") {
+    } else if (
+      account.isSpending &&
+      account.type !== "credit" &&
+      !MONEY_BACK.test(`${t.merchant} ${t.description}`.toUpperCase())
+    ) {
       put(t, "income", t.merchant, null);
     }
   }
@@ -278,7 +301,11 @@ function toSeries(
       ? run.length >= INCOME_HIGH_CONFIDENCE_COUNT
       : run.length >= MIN_CHARGES[fit.interval];
   const confidence: Confidence =
-    !proposedFromKnownList && amountKind === "fixed" && fit.skipped === 0 && enoughHistory
+    !proposedFromKnownList &&
+    amountKind === "fixed" &&
+    fit.skipped === 0 &&
+    enoughHistory &&
+    !isHabit(group, last)
       ? "high"
       : "low";
   const kind: SeriesKind =

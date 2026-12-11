@@ -11,7 +11,7 @@ import {
 import { PgBoss } from "pg-boss";
 import { fetchUsdCadRates } from "../fx/bank-of-canada";
 import { providerFor } from "../providers";
-import { runSync, type SyncOutcome } from "../sync/run-sync";
+import { worthRetrying, runSync, type SyncOutcome } from "../sync/run-sync";
 
 export const SYNC_CONNECTION = "sync-connection";
 export const SYNC_ALL = "sync-all";
@@ -125,7 +125,7 @@ export async function handleSync(
     job.userId,
     job.connectionId,
   );
-  if (outcome.status === "failed" && outcome.kind === "temporary") {
+  if (outcome.status === "failed" && worthRetrying(outcome)) {
     // The code only: the reason is already on the connection, and job errors are logged.
     throw new Error(`Sync failed: ${outcome.code}`);
   }

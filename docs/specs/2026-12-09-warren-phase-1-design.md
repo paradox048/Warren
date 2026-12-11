@@ -594,6 +594,15 @@ share those. User decisions stay on the stored row.
 **Ended.** A series is `ended` once two consecutive expected dates have passed
 by more than the tolerance without a charge.
 
+Two further rules, found by running Plaid's sandbox data through the detector:
+
+- A deposit whose merchant or description says it is money back (refund, reversal,
+  return, rebate, cash back, reimbursement, chargeback, adjustment) is not income and
+  never sets payday.
+- A charge the provider puts in a food, drink, grocery or travel category is a habit
+  until the user says otherwise: its series has low confidence and is proposed for
+  review, unless the merchant is on the known list.
+
 ### 13.8 Projection boundaries (tightens 5.5)
 
 - A series is **counted** when it is active, is high confidence or confirmed,

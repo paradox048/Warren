@@ -221,6 +221,33 @@ describe("subscriptions and bills", () => {
   });
 });
 
+describe("habits that look like subscriptions", () => {
+  const monthly = (description: string, category: string | null) =>
+    repeat({
+      accountId: "card",
+      description,
+      amount: -12,
+      from: "2026-05-05",
+      count: 8,
+      interval: "monthly",
+    }).map((t) => ({ ...t, category }));
+
+  test("the same meal on the same day each month is proposed, not counted", () => {
+    expect(detect(monthly("CORNER BURGER BAR", "FOOD_AND_DRINK"), [card()])).toMatchObject([
+      { kind: "subscription", confidence: "low" },
+    ]);
+  });
+
+  test("the same charge with no such category is trusted as before", () => {
+    expect(detect(monthly("CORNER BURGER BAR", null), [card()])).toMatchObject([
+      { confidence: "high" },
+    ]);
+    expect(detect(monthly("CLOUD BACKUP CO", "GENERAL_SERVICES"), [card()])).toMatchObject([
+      { confidence: "high" },
+    ]);
+  });
+});
+
 describe("the known-merchant list", () => {
   test("one yearly charge from a known merchant is proposed with low confidence", () => {
     const txs = [
@@ -316,6 +343,28 @@ describe("income", () => {
       interval: "monthly",
     });
     expect(detect(txs, [card()])).toEqual([]);
+  });
+
+  test("a refund that repeats into chequing is not income", () => {
+    const refunds = repeat({
+      accountId: "chq",
+      description: "UNITED AIRLINES REFUND",
+      amount: 500,
+      from: "2026-06-10",
+      count: 6,
+      interval: "monthly",
+    });
+    expect(detect(refunds, [chq()])).toEqual([]);
+    // Pay with an ordinary description is still found.
+    const pay = repeat({
+      accountId: "chq",
+      description: "ACH ELECTRONIC CREDIT GUSTO PAY",
+      amount: 2400,
+      from: "2026-06-12",
+      count: 6,
+      interval: "monthly",
+    });
+    expect(detect([...refunds, ...pay], [chq()])).toMatchObject([{ kind: "income" }]);
   });
 
   test("deposits into a savings account are not income", () => {

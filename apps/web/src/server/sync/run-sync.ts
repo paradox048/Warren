@@ -293,6 +293,14 @@ async function fetchAll(
   return { accounts, added, removed, holdings, cursor };
 }
 
+/**
+ * A failure that trying again cannot fix: the provider has retired the address Warren
+ * calls, and only a new version of Warren will help. It is recorded at once.
+ */
+export function worthRetrying(failure: { kind: string; code: string }): boolean {
+  return failure.kind === "temporary" && failure.code !== "ENDPOINT_RETIRED";
+}
+
 async function recordFailure(
   db: Executor,
   deps: SyncDeps,
@@ -311,7 +319,7 @@ async function recordFailure(
           code: "UNEXPECTED",
           reason: "Something went wrong while fetching your data. Warren will try again.",
         };
-  if (failure.kind === "temporary" && deps.willRetry) {
+  if (worthRetrying(failure) && deps.willRetry) {
     return { status: "failed", ...failure, consecutiveFailures: failuresSoFar, recorded: false };
   }
   const consecutiveFailures = await recordSyncFailure(db, userId, connectionId, failure);
