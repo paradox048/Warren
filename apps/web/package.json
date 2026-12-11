@@ -15,6 +15,7 @@
     "try:plaid": "tsx --env-file-if-exists=../../.env scripts/try-plaid-sandbox.ts",
     "try:plaid-sync": "tsx --env-file-if-exists=../../.env scripts/try-plaid-sync.ts",
     "try:snaptrade": "tsx --env-file-if-exists=../../.env scripts/try-snaptrade.ts",
+    "screenshots": "tsx --env-file-if-exists=../../.env scripts/screenshots.ts",
     "e2e": "playwright test"
   },
   "dependencies": {
