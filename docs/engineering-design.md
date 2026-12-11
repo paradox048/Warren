@@ -748,6 +748,12 @@ finished, already-exercised backend.
   takes a `userId` as a required first argument. There is no way to call one
   without it, so a route cannot forget the filter.
 - Public sign-up is off in Phase 1; accounts are created by invitation.
+- **Requests from other sites.** A request that can change something (anything but
+  GET and HEAD) must carry an Origin equal to `APP_URL` or to the host it was sent to.
+  One the browser marks as cross-site through `Sec-Fetch-Site` is refused even with no
+  Origin. A request with neither header (curl, a future phone app) still needs the
+  session cookie. This check runs before the rate limit, so another site cannot use up
+  a user's allowance.
 
 ## 12. Security and privacy
 
@@ -765,6 +771,16 @@ could leak and limits what a leak would expose.
 | Webhook signature checks | Stops forged "new data" calls |
 | `userId` required by every query | Prevents one user reading another's data |
 | No financial data in logs | Logs are the most commonly leaked artefact |
+| Error answers carry a fixed message; logs carry a request id, method and path only | An error's own text can quote SQL and the values in it; a stack trace maps the code for an attacker |
+| API answers marked `no-store` | Balances must not be kept by a shared cache or the browser |
+| Content-Security-Policy and hardening headers on every response (decisions 72 to 74) | Limits what injected markup could load or run, and stops other sites framing the app |
+| Rate limits on every API route (decisions 75, 76) | Bounds what a stolen session, a script or a flood of webhooks can do, and what Plaid and SnapTrade bill for |
+| Settings checked at start, never printed (decision 78) | A missing key fails loudly at once instead of on some user's request; a log never holds a secret |
+| `pnpm audit --prod` in CI, failing on high severity | Known holes in what ships are caught before they merge |
+
+The rules for each header, the exact policy and the limits live in
+`apps/web/src/server/api/security-headers.ts` and `ratelimit.ts`. What is and is not
+covered is summarised in `SECURITY.md`.
 
 **Before any user other than the founder** (Phase 3): Plaid production
 approval, a privacy policy, a review against PIPEDA, Canadian data residency
@@ -850,26 +866,34 @@ never committed.
 and an exposed surface holding real financial data before the product is
 proven.
 
-### 16.2 Deployment, when Phase 1 works
+### 16.2 Deployment
 
-Not decided now; the constraints are:
+The constraints:
 
 - A **long-running process** is needed for the job worker, which rules out
   purely serverless hosting for that part.
 - **Canadian data residency** is preferable for a Canadian finance product.
 - Managed PostgreSQL with automated backups.
 
-Likely shape: a container host with a Canadian region for the app and worker,
-plus managed PostgreSQL in the same region. Because the app is a standard
-Node.js container and the queue lives in PostgreSQL, no code depends on a
-particular host.
+What exists (decision 79): one `Dockerfile` with two targets, `web` (Next's
+standalone server, run as an unprivileged user) and `worker` (the worker's TypeScript
+run with tsx), and `docker-compose.prod.yml`, which runs both with PostgreSQL on one
+machine behind a TLS proxy the operator supplies. No setting is baked into an image.
+`GET /api/health` reports whether the app is up and reaches its database. How to run it,
+the settings, `TRUST_PROXY`, backups and key rotation are in `docs/deploy.md`.
+
+The likely production shape is still a container host with a Canadian region plus
+managed PostgreSQL in the same region. Because the app is a standard container and the
+queue lives in PostgreSQL, no code depends on a particular host. Rate-limit counts are
+held in memory, so running more than one web container needs a shared store first.
 
 ### 16.3 Continuous integration
 
 GitHub Actions (`.github/workflows/ci.yml`) runs on pushes to `main` and on
 every pull request. One job, with a PostgreSQL 17 service container: install
 with a frozen lockfile, type check, lint, all tests (unit, database and
-route), then a production build. It does not run the Playwright journey or
+route), then a production build. A second job runs `pnpm audit --prod` and fails on
+any high or critical advisory in a production dependency. It does not run the Playwright journey or
 the sandbox trial scripts; those are run by hand, the scripts because they
 need provider keys.
 
@@ -980,6 +1004,17 @@ Phase 3 decision, but the cost structure is fixed by this design.
 | 69 | A deposit worded as money back (refund, reversal, rebate, reimbursement) is never income | The regular pay sets the day Home counts to. In the Plaid sandbox run a monthly airline refund became payday |
 | 70 | A fixed, regular charge in a food, drink, grocery or travel category is proposed for review, not counted, unless the merchant is on the known list | Nothing obliges the next one. Counting it would shrink "left to spend" for a habit. Asking once is cheaper than being wrong every period |
 | 71 | A sync that fails because the provider retired an address is recorded at once and not retried | Trying again cannot help; only a new version of Warren can |
+| 72 | The Content-Security-Policy is static and allows inline scripts; there is no per-request nonce | Cache Components serves pages from shells prerendered at build time, and their inline data scripts cannot carry a nonce made later. Next's guide says nonces need every page rendered per request. Scripts are still limited to this origin and Plaid's one script, and production never allows eval |
+| 73 | Fixed security headers are set in `next.config.ts`; Strict-Transport-Security is added by `proxy.ts`, only when `APP_URL` is https | Config headers are frozen when the image is built, but the public address is only known where it runs. HSTS sent from a machine reached over http could lock a browser out of the name |
+| 74 | Cross-Origin-Opener-Policy is `same-origin-allow-popups` | Plaid may open the bank's own sign-in in a pop-up that must report back; `same-origin` would cut it off. SnapTrade is a full-page redirect and is unaffected |
+| 75 | Rate limits are fixed windows counted in the web server's memory, inside `defineRoute` and `webhookRoute` | No route can be added without them, and one instance needs no new service. A caller can send up to twice a limit across a window edge, and several instances would each count separately; both are accepted for now |
+| 76 | Signed-in callers are counted by user id; everyone else by address, which is read from `X-Forwarded-For` only when `TRUST_PROXY=true`, from its last entry, with IPv6 grouped by /64 | Next fills that header only when the client did not, so it can be forged unless a proxy writes it. The last entry is the one the proxy wrote. One IPv6 holder usually has a whole /64 |
+| 77 | A change request with no Origin is refused when `Sec-Fetch-Site` says cross-site or same-site, and Origin may match `APP_URL` as well as Host; the check runs before the rate limit | Behind a proxy the Host the app sees can be an internal name. Counting refused cross-site requests would let another site exhaust a user's allowance |
+| 78 | Settings are checked once at start by `server/env.ts` (web through `instrumentation.ts`, and the worker); production requires https for `APP_URL` except on loopback | A missing key should stop the start, not fail later on a request; messages name the setting and never its value. Loopback is exempt so the production images can be tried on one machine |
+| 79 | The web image is Next's standalone output; the worker image runs its TypeScript with tsx from production dependencies | Standalone carries only what the server needs. The worker is not bundled by Next, and tsx is already how it runs in development, so there is one way to run it |
+| 80 | `GET /api/health` is public, limited by address, and reports only whether the app is up and the database answers, with 503 when it does not | A host or monitor needs it without a session; anything more (version, counts, error text) would help an attacker more than an operator |
+| 81 | CI fails on high or critical advisories in production dependencies, not on moderate or low ones | A gate that fails for a moderate finding in a build tool deep in the tree (as today, in esbuild under drizzle-kit) gets switched off; high severity in what ships is worth stopping for |
+| 82 | A webhook that fails after it is verified answers the API's generic 500 and logs only the error's name | It used to fall through to Next's own handler, which logs the whole error, and a database error can quote values |
 
 ## Research on the home screen framing (2026-12-09)
 

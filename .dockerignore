@@ -1,0 +1,25 @@
+# Secrets never enter an image. Settings come from the environment at run time.
+.env
+.env.*
+!.env.example
+
+# Built or installed on the host; the image installs and builds its own.
+**/node_modules
+**/.next
+**/.turbo
+**/*.tsbuildinfo
+**/coverage
+**/test-results
+**/playwright-report
+
+# Not needed to build or run, and may hold personal data.
+.git
+.github
+.claude
+.notes
+docs
+imports
+**/*.csv
+**/*.ofx
+**/*.qfx
+*.log

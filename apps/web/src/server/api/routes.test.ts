@@ -1,6 +1,7 @@
 import { apiErrorSchema } from "@warren/core";
 import {
   createConnection,
+  createDb,
   getConnectionForSync,
   insertNewTransactions,
   listAccounts,
@@ -9,10 +10,11 @@ import {
   recordSyncFailure,
   saveRates,
 } from "@warren/db";
+import { TEST_DATABASE_URL } from "@warren/db/testing";
 import { MAX_STATEMENT_BYTES } from "@warren/providers";
 import { readdirSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
-import { describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import * as accountRoute from "@/app/api/v1/accounts/[id]/route";
 import * as importRoute from "@/app/api/v1/accounts/[id]/import/route";
 import * as accountsRoute from "@/app/api/v1/accounts/route";
@@ -37,7 +39,13 @@ import * as setAsidesRoute from "@/app/api/v1/set-asides/route";
 import * as transactionsRoute from "@/app/api/v1/transactions/route";
 import * as plaidWebhook from "@/app/api/v1/webhooks/plaid/route";
 import * as snaptradeWebhook from "@/app/api/v1/webhooks/snaptrade/route";
+import { setContextForTests } from "../context";
 import { apiTest, TODAY } from "../testing/api";
+import { RateLimiter, setRateLimiterForTests, type RateLimitStore } from "./ratelimit";
+
+// Each test starts with fresh counts, so the many calls in this file never trip a limit.
+beforeEach(() => setRateLimiterForTests(new RateLimiter()));
+afterEach(() => setRateLimiterForTests(null));
 
 const demo = { demo: true };
 
@@ -106,6 +114,52 @@ describe("every route", () => {
   );
 
   test(
+    "limits every route: a caller over the limit gets 429 before anything is read",
+    apiTest(async (t) => {
+      // A store that says every caller is already far over every limit.
+      const exhausted: RateLimitStore = {
+        increment: (_key, windowMs, now) =>
+          Promise.resolve({ count: Number.MAX_SAFE_INTEGER, resetAt: now + windowMs }),
+      };
+      setRateLimiterForTests(new RateLimiter(exhausted));
+      let checked = 0;
+      for (const signedIn of [true, false]) {
+        t.signInAs(signedIn ? t.alice : null);
+        for (const file of files) {
+          const name = relative(root, file).split(sep).slice(0, -1).join("/");
+          const routeModule = (await import(
+            /* @vite-ignore */ `@/app/api/v1/${name}/route`
+          )) as Record<string, unknown>;
+          for (const method of METHODS) {
+            const handler = routeModule[method];
+            if (typeof handler !== "function") continue;
+            const request = new Request(`http://warren.test/api/v1/${name}`, {
+              method,
+              headers: { host: "warren.test" },
+              ...(method === "GET" ? {} : { body: "{not json" }),
+            });
+            const response = await (handler as (r: Request, c: unknown) => Promise<Response>)(
+              request,
+              { params: Promise.resolve({ id: "x" }) },
+            );
+            const body = apiErrorSchema.parse(await response.json());
+            expect([name, method, signedIn, response.status, body.error.code]).toEqual([
+              name,
+              method,
+              signedIn,
+              429,
+              "rate_limited",
+            ]);
+            expect(Number(response.headers.get("retry-after")), `${method} ${name}`).toBe(60);
+            checked++;
+          }
+        }
+      }
+      expect(checked).toBeGreaterThanOrEqual(52);
+    }),
+  );
+
+  test(
     "refuses a change sent from another site",
     apiTest(async (t) => {
       const response = await t.call(setAsidesRoute.POST, "POST", "/set-asides", {
@@ -118,8 +172,66 @@ describe("every route", () => {
         headers: { origin: "http://warren.test" },
       });
       expect(same.status).toBe(201);
+
+      // No Origin, but the browser says the request came from another site.
+      const unmarked = await t.call(setAsidesRoute.POST, "POST", "/set-asides", {
+        json: { amount: 100 },
+        headers: { "sec-fetch-site": "cross-site" },
+      });
+      expect(unmarked).toMatchObject({ status: 403, body: { error: { code: "forbidden" } } });
+      const own = await t.call(setAsidesRoute.POST, "POST", "/set-asides", {
+        json: { amount: 100 },
+        headers: { "sec-fetch-site": "same-origin" },
+      });
+      expect(own.status).toBe(201);
+
+      // Reading is never refused for its origin: a GET changes nothing.
+      const read = await t.call(setAsidesRoute.GET, "GET", "/set-asides", {
+        headers: { "sec-fetch-site": "cross-site" },
+      });
+      expect(read.status).toBe(200);
     }),
   );
+
+  test("never sends an error's own text, and marks every answer no-store with a request id", async () => {
+    // A real database error that quotes a value: the name of a database that is not there.
+    const url = new URL(TEST_DATABASE_URL);
+    url.pathname = "/secret_clinic";
+    const { db, close } = createDb(url.toString(), { max: 1 });
+    setContextForTests({
+      db,
+      session: () => Promise.resolve({ userId: "user-under-test" }),
+      today: () => TODAY,
+      now: () => new Date(),
+      enqueueSync: () => Promise.resolve(true),
+      tokenKey: () => Buffer.alloc(32, 7),
+    });
+    const logged: string[] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(" "));
+    });
+    try {
+      const response = await setAsidesRoute.GET(
+        new Request("http://warren.test/api/v1/set-asides", { headers: { host: "warren.test" } }),
+        { params: Promise.resolve({}) },
+      );
+      expect(response.status).toBe(500);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      const requestId = response.headers.get("x-request-id") ?? "";
+      expect(requestId).toMatch(/^[0-9a-f-]{36}$/);
+      const text = await response.text();
+      expect(text).not.toContain("secret_clinic");
+      expect(apiErrorSchema.parse(JSON.parse(text)).error.code).toBe("internal");
+      // The log line names the request, not the user, the query or the error's text.
+      expect(logged.join("\n")).toContain(requestId);
+      expect(logged.join("\n")).not.toContain("secret_clinic");
+      expect(logged.join("\n")).not.toContain("user-under-test");
+    } finally {
+      spy.mockRestore();
+      setContextForTests(null);
+      await close();
+    }
+  });
 });
 
 describe("request bodies are limited before they are held in memory", () => {

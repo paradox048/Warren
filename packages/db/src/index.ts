@@ -1,5 +1,6 @@
 export * from "./client";
 export * from "./crypto";
+export * from "./queries/account";
 export * from "./queries/accounts";
 export * from "./queries/alerts";
 export * from "./queries/connections";

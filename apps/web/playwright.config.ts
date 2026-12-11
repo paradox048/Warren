@@ -1,6 +1,13 @@
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { defineConfig, devices } from "@playwright/test";
 
 const baseURL = process.env.E2E_BASE_URL ?? "http://localhost:3000";
+
+// Where the app writes emails during the tests, so a test can follow the links in them.
+// A server Playwright starts inherits it; one that was already running must have been
+// started with the same MAIL_OUTBOX_DIR, or the account spec cannot read its mail.
+process.env.MAIL_OUTBOX_DIR ??= join(tmpdir(), "warren-e2e-outbox");
 
 /**
  * The browser journey (plan M7). It needs the database running (`docker compose up -d`)

@@ -14,6 +14,7 @@ const NAV = [
   { href: "/transactions", label: "Transactions" },
   { href: "/accounts", label: "Accounts" },
   { href: "/net-worth", label: "Net worth" },
+  { href: "/settings", label: "Settings" },
 ] as const;
 
 /** Addresses used only for the synthetic household. */

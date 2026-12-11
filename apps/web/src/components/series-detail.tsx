@@ -281,7 +281,7 @@ function Settings({
   }
 
   return (
-    <form onSubmit={submit} className="flex flex-wrap items-end gap-3">
+    <form method="post" onSubmit={submit} className="flex flex-wrap items-end gap-3">
       <label className="flex flex-[2_1_240px] flex-col gap-1.5 font-semibold">
         Your name for it
         <input

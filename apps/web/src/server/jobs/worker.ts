@@ -8,6 +8,7 @@
 import { createDb, DEFAULT_DATABASE_URL, loadTokenKey } from "@warren/db";
 import { runMigrations } from "@warren/db/migrate";
 import { PgBoss, type JobWithMetadata } from "pg-boss";
+import { assertEnv } from "../env";
 import { todayIn } from "../today";
 import {
   enqueueDue,
@@ -23,6 +24,7 @@ import {
 const log = (message: string) => console.log(`[worker] ${new Date().toISOString()} ${message}`);
 
 async function main(): Promise<void> {
+  assertEnv(process.env, "worker");
   const url = process.env.DATABASE_URL ?? DEFAULT_DATABASE_URL;
   const tokenKey = loadTokenKey(process.env.TOKEN_ENCRYPTION_KEY);
   const { db, close } = createDb(url, { max: 5 });

@@ -9,7 +9,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildDemoData, DEMO_ACCOUNT_IDS } from "@warren/core/testing";
-import { deleteUserByEmail } from "@warren/db";
+import { clearRateLimits, deleteUserByEmail } from "@warren/db";
 import { todayIn } from "../src/server/today";
 import { fail, openForScript } from "./shared";
 
@@ -26,6 +26,8 @@ async function main(): Promise<void> {
   const { db, auth, close } = await openForScript();
   try {
     await deleteUserByEmail(db, email as string);
+    // Each run signs in and signs up several times; earlier runs must not count against it.
+    await clearRateLimits(db);
     await auth.api.signUpEmail({
       body: { email: email as string, password: password as string, name: "Journey" },
     });

@@ -1,5 +1,5 @@
 /**
- * Creates a user. Warren has no public sign-up, so this is the only way in.
+ * Creates a user. The address is taken as confirmed, so the user can sign in at once.
  *
  *   pnpm user:create you@example.com "Your Name"
  *

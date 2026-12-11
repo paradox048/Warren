@@ -396,7 +396,11 @@ function ImportStatement({ account, today }: { account: Account; today: string |
   }
 
   return (
-    <form onSubmit={submit} className="mt-3 flex flex-col gap-3 rounded-control bg-ground p-4">
+    <form
+      method="post"
+      onSubmit={submit}
+      className="mt-3 flex flex-col gap-3 rounded-control bg-ground p-4"
+    >
       <div className="flex flex-wrap items-end gap-3">
         <label className="flex flex-[1_1_260px] flex-col gap-1.5 font-semibold">
           Statement file
@@ -477,7 +481,7 @@ function AddAccount() {
     <Card id="add-account" label="Add an account" className="scroll-mt-4">
       <H2 className="mb-1.5">Add an account</H2>
       <p className="m-0 pb-4 text-muted">Add it by hand, then import a statement into it.</p>
-      <form onSubmit={submit} className="flex flex-wrap items-end gap-3">
+      <form method="post" onSubmit={submit} className="flex flex-wrap items-end gap-3">
         <label className="flex flex-[2_1_220px] flex-col gap-1.5 font-semibold">
           Name
           <input className={field} name="name" maxLength={80} placeholder="Everyday Chequing" />

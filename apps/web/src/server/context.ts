@@ -3,7 +3,10 @@ import { createDb, DEFAULT_DATABASE_URL, loadTokenKey, type Db, type Executor } 
 import { nextCookies } from "better-auth/next-js";
 import { PgBoss } from "pg-boss";
 import { createAuth, type Auth } from "./auth/auth";
+import { deleteAccount } from "./auth/delete-account";
 import { enqueueSync, setUpQueues, type SyncJob } from "./jobs/queues";
+import { mailerFromEnv, signUpAllowed } from "./mail";
+import { providerFor } from "./providers";
 import { todayIn } from "./today";
 
 /**
@@ -25,7 +28,6 @@ export interface ServerContext {
 
 interface Singletons {
   db?: Db;
-  auth?: Auth;
   boss?: Promise<PgBoss>;
 }
 // Kept on globalThis so a development reload does not open a second pool.
@@ -39,14 +41,33 @@ export function getDb(): Db {
   return singletons.db;
 }
 
+// Kept in this module rather than on globalThis: it holds no connection of its own, and a
+// development reload should pick up a changed auth configuration.
+let auth: Auth | undefined;
+
 export function getAuth(): Auth {
-  singletons.auth ??= createAuth({
+  auth ??= createAuth({
     db: getDb(),
     secret: process.env.AUTH_SECRET ?? "",
     baseUrl: process.env.APP_URL ?? "http://localhost:3000",
+    purpose: {
+      kind: "app",
+      allowSignUp: signUpAllowed(process.env),
+      // Throws in production when sign-up is on and no mail service is set up.
+      mailer: mailerFromEnv(process.env),
+      deleteAccount: (userId) =>
+        deleteAccount(
+          {
+            db: getDb(),
+            providerFor,
+            tokenKey: () => loadTokenKey(process.env.TOKEN_ENCRYPTION_KEY),
+          },
+          userId,
+        ),
+    },
     plugins: [nextCookies()],
   });
-  return singletons.auth;
+  return auth;
 }
 
 function getBoss(): Promise<PgBoss> {

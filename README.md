@@ -81,6 +81,11 @@ pnpm --filter @warren/web try:snaptrade    # SnapTrade request signing and user 
 
 The two Plaid scripts refuse to run unless `PLAID_ENV` is `sandbox`.
 
+To run it on a server, see [docs/deploy.md](docs/deploy.md): Docker images for the web
+server and the worker, a Compose file with PostgreSQL, the settings each needs, running
+behind a TLS proxy, and backups. `GET /api/health` reports whether the app is up and
+can reach its database, and nothing else.
+
 ## What works today
 
 | Area                                                        | State                                                                                                                                                                                                                                                                  |
@@ -101,5 +106,16 @@ Warren has read-only access to institutions and never sees bank passwords: you s
 on the institution's own page. Provider tokens are encrypted at rest and never sent to
 the browser or written to a log. A webhook is acted on only after its signature is
 verified, and all it can do is ask Warren to fetch again. Every API route checks the
-session first and every query is scoped to the signed-in user. No real financial data is stored in this repository; all
+session first and every query is scoped to the signed-in user.
+
+Every API route is also rate-limited (by account, or by address for callers without a
+session) and refuses a change sent from another site. Error answers never include an
+error's own text, and API answers are never cached. Every response carries a
+Content-Security-Policy and the usual hardening headers, and Strict-Transport-Security
+when the app is served over https. The web server and the worker refuse to start when a
+required setting is missing or malformed. CI fails on known high-severity advisories in
+production dependencies.
+
+[SECURITY.md](SECURITY.md) says how to report a problem and what the design does and
+does not protect against. No real financial data is stored in this repository; all
 fixtures are synthetic.

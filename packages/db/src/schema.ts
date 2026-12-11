@@ -43,6 +43,8 @@ export const users = pgTable("users", {
   image: text("image"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  /** Set by Better Auth's two-factor plugin once an authenticator app is confirmed. */
+  twoFactorEnabled: boolean("two_factor_enabled").notNull().default(false),
 });
 
 export const sessions = pgTable(
@@ -92,6 +94,56 @@ export const verifications = pgTable("verifications", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * An authenticator app secret and its backup codes, for Better Auth's two-factor plugin.
+ * Both are encrypted by Better Auth with AUTH_SECRET before they are stored.
+ */
+export const twoFactors = pgTable(
+  "two_factors",
+  {
+    id: text("id").primaryKey(),
+    secret: text("secret").notNull(),
+    backupCodes: text("backup_codes").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** False between "turn on" and the first code from the app. */
+    verified: boolean("verified").notNull().default(true),
+    failedVerificationCount: integer("failed_verification_count").notNull().default(0),
+    lockedUntil: timestamp("locked_until", { withTimezone: true }),
+  },
+  (t) => [index("two_factors_user_idx").on(t.userId)],
+);
+
+/** Better Auth's rate-limit counters, one row per address and path. Not tied to a user. */
+export const rateLimits = pgTable("rate_limits", {
+  id: text("id").primaryKey(),
+  key: text("key").notNull().unique(),
+  count: integer("count").notNull(),
+  /** Milliseconds since 1970, as Better Auth writes it. */
+  lastRequest: bigint("last_request", { mode: "number" }).notNull(),
+});
+
+/**
+ * What happened to an account's security, shown to its owner on Settings. Holds no
+ * password, token or code. `user_id` is null only for "account_deleted", written after
+ * the user and everything else under them are gone.
+ */
+export const securityEvents = pgTable(
+  "security_events",
+  {
+    id: id(),
+    userId: text("user_id").references(() => users.id, { onDelete: "cascade" }),
+    type: text("type").notNull(),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+    /** The client address when the app is told it sits behind a proxy; otherwise null. */
+    ip: text("ip"),
+    /** A short summary such as "Firefox on Windows", never the full header. */
+    userAgent: text("user_agent"),
+  },
+  (t) => [index("security_events_user_at_idx").on(t.userId, t.at)],
+);
 
 const userId = () =>
   text("user_id")

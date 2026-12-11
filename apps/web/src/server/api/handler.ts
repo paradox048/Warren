@@ -4,6 +4,8 @@ import { ProviderError } from "@warren/providers";
 import type { z } from "zod";
 import { getContext, type ServerContext } from "../context";
 import { BodyTooLargeError, MAX_JSON_BYTES, readLimited } from "./body";
+import { isSameOrigin } from "./origin";
+import { enforceAddressLimit, enforceUserLimit, RATE_LIMITS } from "./ratelimit";
 
 /** An error a route raises on purpose. Its message is shown to the user. */
 export class HttpError extends Error {
@@ -56,16 +58,25 @@ export type RouteHandler = ((request: Request, context: NextRouteContext) => Pro
   readonly requiresSession: true;
 };
 
-const NO_STORE = { "cache-control": "no-store" } as const;
+/**
+ * Headers on every API answer. Each one may carry the user's data, so nothing between
+ * here and the browser, nor the browser itself, may keep a copy. The request id lets a
+ * log line be matched to a report without the log holding anything about the person.
+ */
+export function apiHeaders(requestId: string): Record<string, string> {
+  return { "cache-control": "no-store", "x-request-id": requestId };
+}
 
-function fail(
+/** The API's one error shape. Only the message chosen here is sent: never an error's own text. */
+export function apiError(
   status: number,
   code: ApiErrorCode,
   message: string,
+  headers: Record<string, string>,
   fields?: Record<string, string>,
-) {
+): Response {
   const body: ApiErrorBody = { error: fields ? { code, message, fields } : { code, message } };
-  return Response.json(body, { status, headers: NO_STORE });
+  return Response.json(body, { status, headers });
 }
 
 function parse<T>(schema: z.ZodType<T> | undefined, value: unknown, what: string): T {
@@ -77,17 +88,6 @@ function parse<T>(schema: z.ZodType<T> | undefined, value: unknown, what: string
     fields[issue.path.join(".") || what] ??= issue.message;
   }
   throw new HttpError(400, "invalid_request", `The ${what} is not valid.`, fields);
-}
-
-/** A browser sends Origin on every request that can change something. It must be ours. */
-function sameOrigin(request: Request): boolean {
-  const origin = request.headers.get("origin");
-  if (origin === null) return true;
-  try {
-    return new URL(origin).host === (request.headers.get("host") ?? new URL(request.url).host);
-  } catch {
-    return false;
-  }
 }
 
 /** Reads the body within the route's limit, or raises the route's "too large" answer. */
@@ -104,21 +104,43 @@ async function readBody(
 }
 
 /**
- * Wraps a route so that every one of them, in this order: requires a session, refuses a
- * state-changing request from another site, validates what came in, runs, validates what
- * goes out, and answers errors in the one shared shape. A route cannot skip a step,
- * because there is no other way to make a route.
+ * Wraps a route so that every one of them, in this order: requires a session (a caller
+ * without one is counted by address and refused), refuses a state-changing request from
+ * another site, counts the request against the user's rate limit, validates what came
+ * in, runs, validates what goes out, and answers errors in the one shared shape. A route
+ * cannot skip a step, because there is no other way to make a route.
+ *
+ * Logs name the request id, method and path, never the user, the query string, a body
+ * or an error's message (which can quote SQL and the values in it).
  */
 export function defineRoute<P = undefined, Q = undefined, B = undefined, O = unknown>(
   spec: RouteSpec<P, Q, B, O>,
 ): RouteHandler {
   const handler = async (request: Request, context: NextRouteContext): Promise<Response> => {
+    const requestId = crypto.randomUUID();
+    const headers = apiHeaders(requestId);
+    const fail = (
+      status: number,
+      code: ApiErrorCode,
+      message: string,
+      fields?: Record<string, string>,
+    ) => apiError(status, code, message, headers, fields);
+    const where = () => `[api] ${requestId} ${request.method} ${new URL(request.url).pathname}`;
     try {
       const server = getContext();
       const session = await server.session(request);
-      if (!session) return fail(401, "unauthenticated", "Sign in to continue.");
-      if (request.method !== "GET" && request.method !== "HEAD" && !sameOrigin(request)) {
+      if (!session) {
+        const limited = await enforceAddressLimit(RATE_LIMITS.anonymous, request, headers);
+        return limited ?? fail(401, "unauthenticated", "Sign in to continue.");
+      }
+      // Checked before counting, so another site cannot use up a user's allowance.
+      if (request.method !== "GET" && request.method !== "HEAD" && !isSameOrigin(request)) {
         return fail(403, "forbidden", "That request came from somewhere else.");
+      }
+      const limited = await enforceUserLimit(request, session.userId, headers);
+      if (limited) {
+        console.warn(`${where()}: rate limited`);
+        return limited;
       }
 
       const params = parse(spec.params, await context.params, "address");
@@ -162,20 +184,16 @@ export function defineRoute<P = undefined, Q = undefined, B = undefined, O = unk
       const output = spec.output.safeParse(result);
       if (!output.success) {
         // A bug on our side. The response is withheld rather than sent in a shape clients do not expect.
-        console.error(
-          `[api] ${request.method} ${new URL(request.url).pathname}: response did not match its schema`,
-        );
+        console.error(`${where()}: response did not match its schema`);
         return fail(500, "internal", "Something went wrong. Please try again.");
       }
-      return Response.json(output.data, { status: spec.status ?? 200, headers: NO_STORE });
+      return Response.json(output.data, { status: spec.status ?? 200, headers });
     } catch (error) {
       if (error instanceof HttpError)
         return fail(error.status, error.code, error.message, error.fields);
       if (error instanceof ProviderError) {
         // The reason is written for the user and holds nothing from the institution.
-        console.warn(
-          `[api] ${request.method} ${new URL(request.url).pathname}: provider ${error.code}`,
-        );
+        console.warn(`${where()}: provider ${error.code}`);
         return fail(502, "provider_unavailable", error.reason);
       }
       if (error instanceof MissingRateError) {
@@ -186,9 +204,7 @@ export function defineRoute<P = undefined, Q = undefined, B = undefined, O = unk
         );
       }
       // Names only: an error message can quote a query and the values in it.
-      console.error(
-        `[api] ${request.method} ${new URL(request.url).pathname}: ${error instanceof Error ? error.name : "error"}`,
-      );
+      console.error(`${where()}: ${error instanceof Error ? error.name : "error"}`);
       return fail(500, "internal", "Something went wrong. Please try again.");
     }
   };

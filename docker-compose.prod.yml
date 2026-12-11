@@ -1,0 +1,70 @@
+# Warren in production: PostgreSQL, the web server and the worker. See docs/deploy.md.
+#
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# Every secret comes from the environment of the shell (or an env file passed with
+# --env-file); nothing is written here. Compose stops with an error naming any
+# required variable that is missing.
+#
+# The web server listens on 127.0.0.1:3000 only. Put a TLS-terminating proxy in front
+# of it and set APP_URL to the https address and TRUST_PROXY=true.
+
+x-app-env: &app-env
+  DATABASE_URL: postgres://warren:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/warren
+  TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:?set TOKEN_ENCRYPTION_KEY}
+  PLAID_CLIENT_ID: ${PLAID_CLIENT_ID:-}
+  PLAID_SECRET: ${PLAID_SECRET:-}
+  PLAID_ENV: ${PLAID_ENV:-sandbox}
+  PLAID_REDIRECT_URI: ${PLAID_REDIRECT_URI:-}
+  SNAPTRADE_CLIENT_ID: ${SNAPTRADE_CLIENT_ID:-}
+  SNAPTRADE_CONSUMER_KEY: ${SNAPTRADE_CONSUMER_KEY:-}
+  APP_URL: ${APP_URL:?set APP_URL}
+
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: warren
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: warren
+    # No published port: only the web server and the worker reach it.
+    volumes:
+      - warren_pgdata_prod:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U warren -d warren"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  worker:
+    build:
+      context: .
+      target: worker
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  web:
+    build:
+      context: .
+      target: web
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      AUTH_SECRET: ${AUTH_SECRET:?set AUTH_SECRET}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      # The worker brings the schema up to date as it starts.
+      worker:
+        condition: service_started
+
+volumes:
+  warren_pgdata_prod:

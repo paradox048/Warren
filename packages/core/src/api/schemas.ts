@@ -33,6 +33,7 @@ export const apiErrorCodeSchema = z.enum([
   "conflict",
   "provider_unavailable",
   "unreadable_file",
+  "rate_limited",
   "internal",
 ]);
 export type ApiErrorCode = z.infer<typeof apiErrorCodeSchema>;
