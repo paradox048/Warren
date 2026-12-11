@@ -115,12 +115,17 @@ async function main(): Promise<void> {
     await seedDemo(db, userId, today);
 
     console.log(`Writing to ${out}`);
+    const visitor = await (
+      await browser.newContext({ viewport: DESKTOP, deviceScaleFactor: 2 })
+    ).newPage();
+    await shoot(visitor, "/sign-in", "sign-in");
     const desktop = await signIn(browser, DESKTOP);
     await shoot(desktop, "/", "home");
     await shoot(desktop, "/recurring", "recurring");
     await shoot(desktop, "/transactions", "transactions");
     await shoot(desktop, "/accounts", "accounts");
     await shoot(desktop, "/net-worth", "net-worth");
+    await shoot(desktop, "/settings", "settings");
     const phone = await signIn(browser, PHONE);
     await shoot(phone, "/", "home-phone");
 

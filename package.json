@@ -18,7 +18,8 @@
     "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm build",
     "worker": "pnpm --filter @warren/web worker",
     "user:create": "pnpm --filter @warren/web user:create",
-    "demo:seed": "pnpm --filter @warren/web demo:seed"
+    "demo:seed": "pnpm --filter @warren/web demo:seed",
+    "demo": "docker compose up -d --wait postgres && pnpm demo:seed && pnpm dev"
   },
   "devDependencies": {
     "@eslint/js": "^10",

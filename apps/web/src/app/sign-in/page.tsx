@@ -65,6 +65,7 @@ export default function SignInPage() {
 
   return (
     <AuthFrame
+      example
       title="Sign in"
       lead="See whether you are covered until payday."
       footer={

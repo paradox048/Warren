@@ -145,6 +145,7 @@ test("sign up, confirm, change and reset the password, then delete the account",
   // Change the password on Settings.
   await page.getByRole("link", { name: "Settings", exact: true }).click();
   const password = page.getByRole("region", { name: "Password", exact: true });
+  await password.getByRole("button", { name: "Change password" }).click();
   await password.getByLabel("Current password").fill(first);
   await password.getByLabel("New password", { exact: true }).fill(second);
   await password.getByLabel("Type the new password again").fill(second);
@@ -185,6 +186,7 @@ test("sign up, confirm, change and reset the password, then delete the account",
   // Delete the account and everything in it.
   await page.getByRole("link", { name: "Settings", exact: true }).click();
   const remove = page.getByRole("region", { name: "Delete my account" });
+  await remove.getByRole("button", { name: "Delete my account" }).click();
   await remove.getByLabel("Your password").fill(third);
   await remove.getByLabel("Type DELETE to confirm").fill("DELETE");
   await remove.getByRole("button", { name: "Delete my account" }).click();
@@ -208,8 +210,9 @@ test("two-step sign-in asks for a code, refuses a wrong one, and takes each back
   // Turn it on: the setup key goes into the app, and a code from it confirms.
   await page.getByRole("link", { name: "Settings", exact: true }).click();
   const twoStep = page.getByRole("region", { name: "Two-step sign-in" });
-  await twoStep.getByLabel("Your password").fill(password);
   await twoStep.getByRole("button", { name: "Set up two-step sign-in" }).click();
+  await twoStep.getByLabel("Your password").fill(password);
+  await twoStep.getByRole("button", { name: "Continue" }).click();
   const key = (await twoStep.getByTestId("setup-key").textContent()) ?? "";
   const backupCodes = await twoStep
     .getByRole("list", { name: "Backup codes" })

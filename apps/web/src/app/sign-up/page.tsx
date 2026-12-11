@@ -51,14 +51,14 @@ export default function SignUpPage() {
 
   if (status.isPending) {
     return (
-      <AuthFrame title="Create an account" footer={footer}>
+      <AuthFrame title="Create an account" footer={footer} example>
         <Loading what="the form" />
       </AuthFrame>
     );
   }
   if (status.isError || status.data.kind === "failed") {
     return (
-      <AuthFrame title="Create an account" footer={footer}>
+      <AuthFrame title="Create an account" footer={footer} example>
         <Failed
           message={
             status.data?.kind === "failed"
@@ -98,6 +98,7 @@ export default function SignUpPage() {
 
   return (
     <AuthFrame
+      example
       title="Create an account"
       lead="See whether you are covered until payday."
       footer={footer}

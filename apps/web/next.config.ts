@@ -10,6 +10,8 @@ const rootEnv = join(process.cwd(), "../../.env");
 if (existsSync(rootEnv)) process.loadEnvFile(rootEnv);
 
 const nextConfig: NextConfig = {
+  // No development badge in the corner: it would show in the README screenshots.
+  devIndicators: false,
   // A self-contained server for the Docker image (see Dockerfile). Traced from the
   // repository root so the workspace packages come along.
   output: "standalone",

@@ -4,30 +4,88 @@ import { MIN_PASSWORD_LENGTH } from "@/server/auth/limits";
 export const fieldClass =
   "min-h-11 w-full rounded-control border border-edge bg-surface px-3 text-ink";
 
-/** The frame every signed-out page shares: the name, a heading, a line, then the card. */
+/**
+ * What Warren's Home says, with made-up figures: the one sentence the product exists to
+ * answer, set as Home sets it. Shown beside sign-in and sign-up on wide screens.
+ */
+function Example() {
+  const terms = [
+    { amount: "$1,840.00", label: "in chequing" },
+    { sign: "−", amount: "$612.40", label: "owed on the card" },
+    { sign: "−", amount: "$318.25", label: "spoken for" },
+    { sign: "=", amount: "$909.35", label: "spare until Friday", spare: true },
+  ];
+  return (
+    <section aria-label="An example of Home" className="hidden flex-col gap-6 lg:flex">
+      <p className="m-0 max-w-[12em] font-display text-[clamp(44px,5vw,64px)] leading-[1.02] font-semibold tracking-[-0.03em]">
+        Everything is covered until Friday’s pay.
+      </p>
+      <div className="n flex flex-wrap items-start gap-x-[18px] gap-y-2.5">
+        {terms.map((term) => (
+          <div key={term.label} className="flex items-start gap-[18px]">
+            {term.sign ? (
+              <span aria-hidden="true" className="text-xl text-muted">
+                {term.sign}
+              </span>
+            ) : null}
+            <div className="flex flex-col">
+              <span className={`text-xl font-semibold ${term.spare ? "text-accent" : ""}`}>
+                {term.amount}
+              </span>
+              <span className="text-[13px] text-muted">{term.label}</span>
+            </div>
+          </div>
+        ))}
+      </div>
+      <p className="m-0 max-w-[46ch] text-muted">
+        Home answers one question: will what you have last until you are paid? This is an example;
+        every figure in it is made up.
+      </p>
+    </section>
+  );
+}
+
+/**
+ * The frame every signed-out page shares: the name, a heading, a line, then the form.
+ * With `example`, wide screens also show what Home looks like, so the first page a person
+ * meets already says what Warren is for.
+ */
 export function AuthFrame({
   title,
   lead,
   children,
   footer,
+  example = false,
 }: {
   title: string;
   lead?: string;
   children: ReactNode;
   footer?: ReactNode;
+  example?: boolean;
 }) {
   return (
-    <main className="flex min-h-screen items-center justify-center p-6">
-      <div className="flex w-full max-w-[400px] flex-col gap-6">
-        <div className="flex flex-col gap-2">
-          <p className="m-0 font-display text-[26px] font-bold tracking-[-0.02em]">Warren</p>
-          <h1 className="m-0 font-display text-[34px] leading-[1.08] font-semibold tracking-[-0.02em]">
-            {title}
-          </h1>
-          {lead ? <p className="m-0 text-muted">{lead}</p> : null}
+    <main className="mx-auto flex min-h-screen max-w-[1180px] flex-col justify-center px-6 py-10 lg:px-12">
+      <p className="m-0 mb-10 font-display text-[26px] font-bold tracking-[-0.02em] lg:mb-14">
+        Warren
+      </p>
+      <div
+        className={
+          example ? "grid items-center gap-12 lg:grid-cols-[minmax(0,1fr)_400px] lg:gap-20" : "flex"
+        }
+      >
+        {example ? <Example /> : null}
+        <div className="flex w-full max-w-[400px] flex-col gap-6">
+          <div className="flex flex-col gap-2">
+            <h1 className="m-0 font-display text-[34px] leading-[1.08] font-semibold tracking-[-0.02em]">
+              {title}
+            </h1>
+            {lead ? <p className="m-0 text-muted">{lead}</p> : null}
+          </div>
+          <div className="flex flex-col gap-4 rounded-card bg-surface p-6">{children}</div>
+          {footer ? (
+            <div className="flex flex-col gap-2 text-[13px] text-muted">{footer}</div>
+          ) : null}
         </div>
-        <div className="flex flex-col gap-4 rounded-card bg-surface p-6">{children}</div>
-        {footer ? <div className="flex flex-col gap-2 text-[13px] text-muted">{footer}</div> : null}
       </div>
     </main>
   );

@@ -12,6 +12,17 @@ sum behind it. Nothing needs to be categorised or maintained by hand.
 > Status: early development. See the [implementation plan](docs/plans/2026-12-09-warren-phase-1-plan.md)
 > for what is built so far.
 
+![Home: everything is covered until the next pay, with the sum behind it](docs/screenshots/home.png)
+
+Every name and figure in these pictures is made up; they come from the demo household
+(`pnpm demo`) and are retaken with `pnpm --filter @warren/web screenshots`.
+
+| When a bank connection breaks                                                                                | On a phone                                                   |
+| ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------ |
+| ![Accounts offering to sign in again or import a statement](docs/screenshots/accounts-broken-connection.png) | ![Home at phone width](docs/screenshots/home-phone.png)      |
+| **Recurring charges Warren found on its own**                                                                | **Settings: password, two-step sign-in, devices, your data** |
+| ![Recurring](docs/screenshots/recurring.png)                                                                 | ![Settings](docs/screenshots/settings.png)                   |
+
 ## Why it exists
 
 - Trackers such as Monarch are built for the United States. Canadian banks and
@@ -52,12 +63,13 @@ pnpm db:up                # PostgreSQL in Docker, on port 5433
 pnpm dev                  # http://localhost:3000
 ```
 
-To look around without connecting anything, create the demo household. Every name
-and figure in it is made up:
+To look around without connecting anything, run the demo. It starts the database,
+creates the demo household (every name and figure in it is made up) and starts the app;
+sign in with `DEMO_EMAIL` and `DEMO_PASSWORD` from `.env`:
 
 ```sh
-pnpm --filter @warren/web demo:seed    # sign in with DEMO_EMAIL and DEMO_PASSWORD from .env
-pnpm --filter @warren/web worker       # background syncs and exchange rates
+pnpm demo
+pnpm --filter @warren/web worker       # optional, in a second terminal: background syncs and exchange rates
 ```
 
 To make your own account, open `/sign-up` and confirm your address from the email it

@@ -71,11 +71,62 @@ function Section({
 
 const formClass = "flex max-w-[420px] flex-col gap-4";
 
+/**
+ * A form that waits behind one button, so the page reads as what is true rather than as
+ * a stack of empty fields. Opening it moves focus to its first field; Cancel closes it.
+ */
+function Opener({
+  label,
+  danger = false,
+  primary = false,
+  children,
+}: {
+  label: string;
+  danger?: boolean;
+  /** The one action this page most wants taken. */
+  primary?: boolean;
+  children: (close: () => void) => ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  if (open) {
+    return (
+      <div
+        ref={(node) => {
+          node?.querySelector<HTMLInputElement>("input")?.focus();
+        }}
+      >
+        {children(() => setOpen(false))}
+      </div>
+    );
+  }
+  return (
+    <Button
+      variant={primary ? "primary" : "quiet"}
+      className={
+        danger ? "self-start border-shortfall text-shortfall hover:border-shortfall" : "self-start"
+      }
+      onClick={() => setOpen(true)}
+    >
+      {label}
+    </Button>
+  );
+}
+
+function CancelButton({ onClick }: { onClick: () => void }) {
+  return (
+    <Button className="self-start" onClick={onClick}>
+      Cancel
+    </Button>
+  );
+}
+
 // --- Password ------------------------------------------------------------------------
 
 export function PasswordSection() {
   const queryClient = useQueryClient();
   const [state, setState] = useState<FormState>({ kind: "idle" });
+  // Bumped on success, which closes the form by starting the opener afresh.
+  const [round, setRound] = useState(0);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -88,6 +139,7 @@ export function PasswordSection() {
     const result = await changePassword(String(form.get("current") ?? ""), next);
     if (result.kind === "failed") return setState(failed(result.message));
     target.reset();
+    setRound((r) => r + 1);
     setState({
       kind: "done",
       message: "Password changed. Every other device was signed out, and we emailed you a notice.",
@@ -97,40 +149,43 @@ export function PasswordSection() {
 
   return (
     <Section label="Password" title="Password">
-      <form method="post" onSubmit={submit} className={formClass}>
-        <Field
-          label="Current password"
-          type="password"
-          name="current"
-          autoComplete="current-password"
-          required
-        />
-        <Field
-          label="New password"
-          type="password"
-          name="new"
-          autoComplete="new-password"
-          required
-          minLength={MIN_PASSWORD_LENGTH}
-          hint={`At least ${MIN_PASSWORD_LENGTH} characters. Changing it signs out every other device.`}
-        />
-        <Field
-          label="Type the new password again"
-          type="password"
-          name="confirm"
-          autoComplete="new-password"
-          required
-        />
-        <Status state={state} />
-        <Button
-          type="submit"
-          variant="primary"
-          className="self-start"
-          disabled={state.kind === "busy"}
-        >
-          {state.kind === "busy" ? "Changing…" : "Change password"}
-        </Button>
-      </form>
+      {state.kind === "done" ? <Status state={state} /> : null}
+      <Opener key={round} label="Change password">
+        {(close) => (
+          <form method="post" onSubmit={submit} className={formClass}>
+            <Field
+              label="Current password"
+              type="password"
+              name="current"
+              autoComplete="current-password"
+              required
+            />
+            <Field
+              label="New password"
+              type="password"
+              name="new"
+              autoComplete="new-password"
+              required
+              minLength={MIN_PASSWORD_LENGTH}
+              hint={`At least ${MIN_PASSWORD_LENGTH} characters. Changing it signs out every other device.`}
+            />
+            <Field
+              label="Type the new password again"
+              type="password"
+              name="confirm"
+              autoComplete="new-password"
+              required
+            />
+            {state.kind === "failed" ? <Status state={state} /> : null}
+            <div className="flex flex-wrap gap-3">
+              <Button type="submit" variant="primary" disabled={state.kind === "busy"}>
+                {state.kind === "busy" ? "Changing…" : "Change password"}
+              </Button>
+              <CancelButton onClick={close} />
+            </div>
+          </form>
+        )}
+      </Opener>
     </Section>
   );
 }
@@ -257,24 +312,36 @@ export function TwoStepSection() {
           ? "On. Signing in asks for your password and a code from your authenticator app."
           : "Off. Turn it on to ask for a code from an authenticator app as well as your password."}
       </p>
-      <form method="post" onSubmit={on ? turnOff : start} className={formClass}>
-        <Field
-          label="Your password"
-          type="password"
-          name="password"
-          autoComplete="current-password"
-          required
-        />
-        <Status state={state} />
-        <Button
-          type="submit"
-          variant={on ? "quiet" : "primary"}
-          className="self-start"
-          disabled={state.kind === "busy"}
-        >
-          {on ? "Turn off two-step sign-in" : "Set up two-step sign-in"}
-        </Button>
-      </form>
+      {state.kind === "done" ? <Status state={state} /> : null}
+      <Opener
+        primary={!on}
+        key={String(on)}
+        label={on ? "Turn off two-step sign-in" : "Set up two-step sign-in"}
+      >
+        {(close) => (
+          <form method="post" onSubmit={on ? turnOff : start} className={formClass}>
+            <Field
+              label="Your password"
+              type="password"
+              name="password"
+              autoComplete="current-password"
+              required
+              hint={on ? undefined : "Next you add Warren to your authenticator app."}
+            />
+            {state.kind === "failed" ? <Status state={state} /> : null}
+            <div className="flex flex-wrap gap-3">
+              <Button
+                type="submit"
+                variant={on ? "quiet" : "primary"}
+                disabled={state.kind === "busy"}
+              >
+                {on ? "Turn off two-step sign-in" : "Continue"}
+              </Button>
+              <CancelButton onClick={close} />
+            </div>
+          </form>
+        )}
+      </Opener>
     </Section>
   );
 }
@@ -315,7 +382,7 @@ export function DevicesSection() {
                       {device.current ? " (this device)" : ""}
                     </span>
                     <span className="text-[13px] text-muted">
-                      Signed in {when(device.createdAt)}. Last active {when(device.lastActiveAt)}.
+                      Signed in {when(device.createdAt)}, last active {when(device.lastActiveAt)}
                     </span>
                   </div>
                   {device.current ? null : (
@@ -447,24 +514,31 @@ export function DeleteSection() {
         holdings and set-asides. Connections to your bank or brokerage are ended there first. It
         cannot be undone, so download your data first if you want a copy.
       </p>
-      <form method="post" onSubmit={submit} className={formClass}>
-        <Field
-          label="Your password"
-          type="password"
-          name="password"
-          autoComplete="current-password"
-          required
-        />
-        <Field label="Type DELETE to confirm" name="confirm" autoComplete="off" required />
-        <Status state={state} />
-        <Button
-          type="submit"
-          className="self-start border-shortfall text-shortfall hover:border-shortfall"
-          disabled={state.kind === "busy"}
-        >
-          {state.kind === "busy" ? "Deleting…" : "Delete my account"}
-        </Button>
-      </form>
+      <Opener label="Delete my account" danger>
+        {(close) => (
+          <form method="post" onSubmit={submit} className={formClass}>
+            <Field
+              label="Your password"
+              type="password"
+              name="password"
+              autoComplete="current-password"
+              required
+            />
+            <Field label="Type DELETE to confirm" name="confirm" autoComplete="off" required />
+            <Status state={state} />
+            <div className="flex flex-wrap gap-3">
+              <Button
+                type="submit"
+                className="border-shortfall text-shortfall hover:border-shortfall"
+                disabled={state.kind === "busy"}
+              >
+                {state.kind === "busy" ? "Deleting…" : "Delete my account"}
+              </Button>
+              <CancelButton onClick={close} />
+            </div>
+          </form>
+        )}
+      </Opener>
     </Section>
   );
 }
