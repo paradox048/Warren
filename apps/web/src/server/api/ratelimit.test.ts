@@ -82,6 +82,8 @@ describe("the limiter", () => {
     expect(tierForRequest("POST", "/api/v1/accounts/x/import")).toBe("sensitive");
     expect(tierForRequest("POST", "/api/v1/connections/begin")).toBe("sensitive");
     expect(tierForRequest("POST", "/api/v1/connections/complete")).toBe("sensitive");
+    expect(tierForRequest("GET", "/api/v1/me/preferences")).toBe("read");
+    expect(tierForRequest("PUT", "/api/v1/me/preferences")).toBe("write");
   });
 
   test("puts the data export in the tight tier whatever the method", () => {

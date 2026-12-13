@@ -8,6 +8,11 @@ export interface MailMessage {
   readonly subject: string;
   readonly text: string;
   readonly html: string;
+  /**
+   * Names this send, so a retry of it is not delivered twice. Resend keeps a key for 24
+   * hours; the other transports ignore it.
+   */
+  readonly idempotencyKey?: string;
 }
 
 /** Something that can deliver a message. Each transport says what it is, for start-up logs. */
@@ -33,6 +38,7 @@ export function resendMailer(settings: { apiKey: string; from: string; fetch?: F
         headers: {
           authorization: `Bearer ${settings.apiKey}`,
           "content-type": "application/json",
+          ...(message.idempotencyKey ? { "idempotency-key": message.idempotencyKey } : {}),
         },
         body: JSON.stringify({
           from: settings.from,

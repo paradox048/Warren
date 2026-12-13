@@ -73,8 +73,24 @@ describe("transports", () => {
       text: message.text,
       html: message.html,
     });
+    expect(new Headers(calls[0]?.init.headers).has("idempotency-key")).toBe(false);
     status = 422;
     await expect(mailer.send(message)).rejects.toThrow("422");
+  });
+
+  test("Resend is given the message's idempotency key as a header", async () => {
+    const calls: RequestInit[] = [];
+    const mailer = resendMailer({
+      apiKey: "re_test",
+      from: "Warren <mail@warren.test>",
+      fetch: async (_url, init) => {
+        calls.push(init ?? {});
+        return new Response("{}", { status: 200 });
+      },
+    });
+    await mailer.send({ ...verifyEmailMessage(to, LINK), idempotencyKey: "warnings-abc" });
+    expect(new Headers(calls[0]?.headers).get("idempotency-key")).toBe("warnings-abc");
+    expect(JSON.parse(String(calls[0]?.body))).not.toHaveProperty("idempotencyKey");
   });
 
   test("the outbox writes each message as a file a test can read", async () => {

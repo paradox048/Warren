@@ -13,6 +13,7 @@ import { createAccount } from "./accounts";
 import { createConnection, disconnectConnection } from "./connections";
 import { createSetAside } from "./home";
 import { insertNewTransactions } from "./transactions";
+import { setEmailWarnings } from "./warnings";
 
 describe("security events", () => {
   test("are listed newest first, at most the limit, and only the owner's", () =>
@@ -80,7 +81,11 @@ describe("export", () => {
       expect(data.accounts.map((a) => a.name)).toEqual(["Everyday"]);
       expect(data.transactions).toHaveLength(1);
       expect(data.setAsides).toHaveLength(1);
+      expect(data.preferences).toEqual({ emailWarnings: true });
       expect(JSON.stringify(data)).not.toContain("accessToken");
+
+      await setEmailWarnings(tx, alice, false);
+      expect((await exportUserData(tx, alice)).preferences).toEqual({ emailWarnings: false });
     }));
 });
 

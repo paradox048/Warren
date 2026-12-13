@@ -20,6 +20,9 @@ x-app-env: &app-env
   SNAPTRADE_CLIENT_ID: ${SNAPTRADE_CLIENT_ID:-}
   SNAPTRADE_CONSUMER_KEY: ${SNAPTRADE_CONSUMER_KEY:-}
   APP_URL: ${APP_URL:?set APP_URL}
+  # Sign-up mail goes out from the web server, warning emails from the worker.
+  RESEND_API_KEY: ${RESEND_API_KEY:-}
+  MAIL_FROM: ${MAIL_FROM:-}
 
 services:
   postgres:
@@ -58,8 +61,6 @@ services:
       <<: *app-env
       AUTH_SECRET: ${AUTH_SECRET:?set AUTH_SECRET}
       TRUST_PROXY: ${TRUST_PROXY:-true}
-      RESEND_API_KEY: ${RESEND_API_KEY:-}
-      MAIL_FROM: ${MAIL_FROM:-}
       # Off unless you mean to open registration: with it on, anyone who can reach the
       # address can make an account, and RESEND_API_KEY and MAIL_FROM are required.
       ALLOW_SIGN_UP: ${ALLOW_SIGN_UP:-false}

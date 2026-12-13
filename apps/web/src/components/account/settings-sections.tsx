@@ -3,6 +3,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent, type ReactNode } from "react";
+import { api, errorMessage } from "@/lib/api";
 import { MIN_PASSWORD_LENGTH } from "@/server/auth/limits";
 import { Button, Card, Failed, H2, Loading, Notice, Row } from "../ui";
 import {
@@ -342,6 +343,63 @@ export function TwoStepSection() {
           </form>
         )}
       </Opener>
+    </Section>
+  );
+}
+
+// --- Email warnings ------------------------------------------------------------------
+
+export function EmailWarningsSection() {
+  const queryClient = useQueryClient();
+  const preferences = useQuery({
+    queryKey: settingsKeys.preferences,
+    queryFn: () => api.preferences.get(),
+  });
+  const [state, setState] = useState<FormState>({ kind: "idle" });
+
+  async function change(on: boolean) {
+    setState({ kind: "busy" });
+    try {
+      const saved = await api.preferences.update({ emailWarnings: on });
+      queryClient.setQueryData(settingsKeys.preferences, saved);
+      setState({
+        kind: "done",
+        message: saved.emailWarnings
+          ? "Saved. Warren will email you these warnings."
+          : "Saved. Warren will not email you warnings. They still show on Home.",
+      });
+    } catch (error) {
+      setState(failed(`Not saved. ${errorMessage(error)}`));
+    }
+  }
+
+  return (
+    <Section label="Email warnings" title="Email warnings">
+      <p className="m-0 max-w-[620px]">
+        Warren can email you as soon as your money may run short before payday, a bank or brokerage
+        connection needs you to sign in again, a subscription charges you after you cancelled it, or
+        you may be paying twice for the same subscription.
+      </p>
+      {preferences.isPending ? (
+        <Loading what="your email setting" />
+      ) : preferences.isError ? (
+        <Failed
+          message={errorMessage(preferences.error)}
+          retry={() => void preferences.refetch()}
+        />
+      ) : (
+        <label className="flex min-h-11 items-center gap-2 self-start">
+          <input
+            type="checkbox"
+            className="h-5 w-5 accent-accent"
+            checked={preferences.data.emailWarnings}
+            disabled={state.kind === "busy"}
+            onChange={(event) => void change(event.target.checked)}
+          />
+          Email me these warnings
+        </label>
+      )}
+      {state.kind === "busy" ? <Done>Saving…</Done> : <Status state={state} />}
     </Section>
   );
 }

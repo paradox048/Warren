@@ -3,6 +3,9 @@ import { join } from "node:path";
 import { defineConfig, devices } from "@playwright/test";
 
 const baseURL = process.env.E2E_BASE_URL ?? "http://localhost:3000";
+// A server Playwright starts listens where E2E_BASE_URL points, and APP_URL follows, so
+// the tests can run on another port while something else holds 3000.
+const port = new URL(baseURL).port || "3000";
 
 // Where the app writes emails during the tests, so a test can follow the links in them.
 // A server Playwright starts inherits it; one that was already running must have been
@@ -23,7 +26,8 @@ export default defineConfig({
   use: { baseURL, trace: "retain-on-failure" },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: {
-    command: "pnpm dev",
+    command: `pnpm exec next dev --port ${port}`,
+    env: { APP_URL: baseURL },
     url: `${baseURL}/sign-in`,
     reuseExistingServer: true,
     timeout: 120_000,

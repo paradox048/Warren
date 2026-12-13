@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, isNotNull } from "drizzle-orm";
 import type { Executor } from "../client";
+import { getEmailWarnings } from "./warnings";
 import {
   accounts,
   connections,
@@ -182,6 +183,7 @@ export async function exportUserData(db: Executor, userId: string) {
     .orderBy(asc(setAsides.createdAt), asc(setAsides.id));
   return {
     user: user ?? null,
+    preferences: { emailWarnings: await getEmailWarnings(db, userId) },
     accounts: accountRows,
     transactions: transactionRows,
     recurringSeries: seriesRows,

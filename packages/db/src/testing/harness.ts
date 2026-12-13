@@ -36,8 +36,17 @@ export async function withRollback(fn: (tx: Tx) => Promise<void>): Promise<void>
   }
 }
 
-export async function createTestUser(db: Executor, label = "user"): Promise<string> {
+export async function createTestUser(
+  db: Executor,
+  label = "user",
+  options: { emailVerified?: boolean } = {},
+): Promise<string> {
   const id = randomUUID();
-  await db.insert(users).values({ id, name: label, email: `${label}-${id}@example.test` });
+  await db.insert(users).values({
+    id,
+    name: label,
+    email: `${label}-${id}@example.test`,
+    emailVerified: options.emailVerified ?? false,
+  });
   return id;
 }

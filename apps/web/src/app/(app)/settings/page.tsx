@@ -4,6 +4,7 @@ import {
   DataSection,
   DeleteSection,
   DevicesSection,
+  EmailWarningsSection,
   PasswordSection,
   SecurityLogSection,
   TwoStepSection,
@@ -46,6 +47,7 @@ export default function SettingsPage() {
       </header>
       <PasswordSection />
       <TwoStepSection />
+      <EmailWarningsSection />
       <DevicesSection />
       <SecurityLogSection />
       <DataSection />

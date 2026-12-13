@@ -10,6 +10,7 @@ export * from "./queries/provider-users";
 export * from "./queries/recurring";
 export * from "./queries/transactions";
 export * from "./queries/users";
+export * from "./queries/warnings";
 export * as schema from "./schema";
 
 export const PACKAGE_NAME = "@warren/db";

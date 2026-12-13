@@ -3,18 +3,22 @@
  *
  * On start it brings the database schema up to date, fetches any missing exchange rates
  * and queues every connection that has not synced in the last day, because a development
- * machine is not always on. After that it syncs daily and whenever a job is queued.
+ * machine is not always on. After that it syncs daily and whenever a job is queued, and
+ * every five minutes emails the warnings raised since the last run.
  */
 import { createDb, DEFAULT_DATABASE_URL, loadTokenKey } from "@warren/db";
 import { runMigrations } from "@warren/db/migrate";
 import { PgBoss, type JobWithMetadata } from "pg-boss";
 import { assertEnv } from "../env";
+import { mailerFromEnv } from "../mail/mailer";
+import { sendWarnings } from "../mail/warnings";
 import { todayIn } from "../today";
 import {
   enqueueDue,
   FETCH_RATES,
   handleSync,
   refreshRates,
+  SEND_WARNINGS,
   setUpQueues,
   SYNC_ALL,
   SYNC_CONNECTION,
@@ -29,6 +33,14 @@ async function main(): Promise<void> {
   const tokenKey = loadTokenKey(process.env.TOKEN_ENCRYPTION_KEY);
   const { db, close } = createDb(url, { max: 5 });
   await runMigrations(db);
+
+  // Sign-up mail is the web server's concern. Here, production without mail keys only
+  // means no warning emails, so sign-up is read as off and never stops the worker.
+  const mailer = mailerFromEnv({ ...process.env, ALLOW_SIGN_UP: "false" });
+  if (mailer.transport === "off") {
+    log("warning emails are off: RESEND_API_KEY and MAIL_FROM are not set");
+  }
+  const appUrl = process.env.APP_URL ?? "http://localhost:3000";
 
   const boss = new PgBoss({ connectionString: url, max: 3 });
   // Error text is not logged whole: a driver error can quote the connection string.
@@ -53,14 +65,20 @@ async function main(): Promise<void> {
   await boss.work(FETCH_RATES, async () => {
     log(`rates: saved ${await refreshRates(db, todayIn())}`);
   });
+  await boss.work(SEND_WARNINGS, async () => {
+    const run = await sendWarnings({ db, mailer, now: new Date(), appUrl, log });
+    if (run.users > 0) log(`warnings: emailed ${run.emails}, failed ${run.failed}`);
+  });
 
   // Times are UTC: late evening in Toronto for rates (published around 16:30 ET), early
   // morning for the daily sync.
   await boss.schedule(FETCH_RATES, "30 22 * * *");
   await boss.schedule(SYNC_ALL, "0 10 * * *");
+  await boss.schedule(SEND_WARNINGS, "*/5 * * * *");
 
   // Catch-up for a machine that was off.
   await boss.send(FETCH_RATES);
+  await boss.send(SEND_WARNINGS);
   log(`started: queued ${await enqueueDue(boss, db, new Date())} due connection(s)`);
 
   const shutdown = async (signal: string) => {

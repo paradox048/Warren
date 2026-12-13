@@ -36,6 +36,13 @@
       "when": 1796968926262,
       "tag": "0004_account_security",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797010323938,
+      "tag": "0005_warning_emails",
+      "breakpoints": true
     }
   ]
 }

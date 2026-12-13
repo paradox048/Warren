@@ -53,7 +53,18 @@ describe("environment check", () => {
     expect(envProblems({ ...prod, APP_URL: "ftp://warren.example.com" }, "web")).toHaveLength(1);
     expect(envProblems({ ...prod, APP_URL: "not a url" }, "web")).toHaveLength(1);
     expect(envProblems({ ...prod, APP_URL: "http://localhost:3000" }, "web")).toEqual([]);
-    expect(envProblems({ ...prod, APP_URL: "http://warren.example.com" }, "worker")).toEqual([]);
+    expect(envProblems({ ...prod, APP_URL: "http://warren.example.com" }, "worker")[0]).toContain(
+      "https",
+    );
+  });
+
+  test("the worker in production needs APP_URL, for the links in warning emails", () => {
+    const problems = envProblems({ ...prod, APP_URL: undefined }, "worker");
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain("APP_URL is not set");
+    expect(envProblems({ ...prod, APP_URL: "not a url" }, "worker")).toHaveLength(1);
+    // In development it falls back to http://localhost:3000, as the web server does.
+    expect(envProblems({ TOKEN_ENCRYPTION_KEY: KEY }, "worker")).toEqual([]);
   });
 
   test("in development, falls back where the code does, but still checks what is given", () => {

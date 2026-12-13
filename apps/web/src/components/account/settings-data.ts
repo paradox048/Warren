@@ -8,6 +8,7 @@ export const settingsKeys = {
   account: ["settings", "account"] as const,
   devices: ["settings", "devices"] as const,
   events: ["settings", "security-events"] as const,
+  preferences: ["settings", "preferences"] as const,
 };
 
 const EVENT_TYPES = [

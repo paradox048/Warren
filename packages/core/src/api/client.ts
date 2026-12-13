@@ -139,6 +139,11 @@ export function createApiClient(options: ApiClientOptions = {}) {
       markRead: (alertId: string) =>
         call(s.alertResponseSchema, "PATCH", `/alerts/${id(alertId)}`, { json: { read: true } }),
     },
+    preferences: {
+      get: () => call(s.preferencesSchema, "GET", "/me/preferences"),
+      update: (input: s.Preferences) =>
+        call(s.preferencesSchema, "PUT", "/me/preferences", { json: input }),
+    },
   };
 }
 

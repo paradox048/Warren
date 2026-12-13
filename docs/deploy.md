@@ -15,10 +15,10 @@ POSTGRES_PASSWORD=...           # openssl rand -base64 24
 AUTH_SECRET=...                 # openssl rand -base64 32
 TOKEN_ENCRYPTION_KEY=...        # openssl rand -base64 32
 APP_URL=https://warren.example.com
-# Only to let strangers make accounts; then both mail settings are required too.
-# ALLOW_SIGN_UP=true
+# Mail: warning emails, password resets. Required to let strangers make accounts.
 # RESEND_API_KEY=...
 # MAIL_FROM=Warren <hello@example.com>
+# ALLOW_SIGN_UP=true
 VARS
 chmod 600 ~/warren.env
 
@@ -46,11 +46,11 @@ includes a value.
 | --- | --- | --- |
 | `DATABASE_URL` | web, worker | `postgres://...`. Compose builds it from `POSTGRES_PASSWORD` |
 | `AUTH_SECRET` | web | At least 32 characters. Changing it signs everyone out |
-| `APP_URL` | web | The address people use. Must be `https://` in production, except `http://localhost` for a trial on the machine itself |
+| `APP_URL` | web, worker | The address people use, and where the links in emails point. Must be `https://` in production, except `http://localhost` for a trial on the machine itself |
 | `TOKEN_ENCRYPTION_KEY` | worker; web when a provider is set up | 32 random bytes in base64 |
 | `TRUST_PROXY` | web | Must be `true` in production, behind a proxy that appends to `X-Forwarded-For` (see below). Only an `APP_URL` on the machine itself (`localhost`, `127.0.0.1`, `[::1]`) may leave it off. Compose sets `true` |
 | `ALLOW_SIGN_UP` | web | `false` turns the sign-up page off; accounts are then made with `pnpm user:create`. Compose sets `false`. With it on, a public instance is open registration: anyone who can reach the address can make an account |
-| `RESEND_API_KEY`, `MAIL_FROM` | web | Mail through Resend, for address confirmation and password resets. `MAIL_FROM` is an address on a domain verified there. Both are required in production while sign-up is on. Without them and with sign-up off, no mail is sent, so nobody can reset a forgotten password by email |
+| `RESEND_API_KEY`, `MAIL_FROM` | web, worker | Mail through Resend: address confirmation and password resets from the web server, warning emails from the worker. `MAIL_FROM` is an address on a domain verified there. Both are required in production while sign-up is on. Without them and with sign-up off, no mail is sent, so nobody can reset a forgotten password by email and no warning is emailed; the worker says so once as it starts |
 | `PLAID_CLIENT_ID`, `PLAID_SECRET`, `PLAID_ENV`, `PLAID_REDIRECT_URI` | web, worker | Optional. Without them the bank connect button is hidden |
 | `SNAPTRADE_CLIENT_ID`, `SNAPTRADE_CONSUMER_KEY` | web, worker | Optional. Without them the brokerage connect button is hidden |
 

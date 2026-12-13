@@ -372,6 +372,11 @@ export const alerts = pgTable(
     createdAt: createdAt(),
     readAt: timestamp("read_at", { withTimezone: true }),
     resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    /**
+     * When the alert went out by email. Null until then, and null again when a resolved
+     * alert is raised anew. Only types in `EMAILED_AT_ONCE` are ever set.
+     */
+    emailedAt: timestamp("emailed_at", { withTimezone: true }),
   },
   (t) => [uniqueIndex("alerts_user_dedupe_idx").on(t.userId, t.dedupeKey)],
 );
@@ -410,4 +415,6 @@ export const userState = pgTable("user_state", {
     .references(() => users.id, { onDelete: "cascade" }),
   /** When Home was last opened. The digest reports what changed since then (spec 14.8). */
   lastHomeVisitAt: timestamp("last_home_visit_at", { withTimezone: true }),
+  /** Email warnings as they are raised. A user with no row here has it on. */
+  emailWarnings: boolean("email_warnings").notNull().default(true),
 });

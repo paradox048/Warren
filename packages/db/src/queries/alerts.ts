@@ -16,7 +16,8 @@ export interface NewAlert {
  * Stores alerts. While an alert with the same key is open, a second one is ignored, so an
  * event alerts once. When the earlier one was resolved, the condition has come back (a
  * shortfall that cleared and returned, a connection that recovered and failed again): the
- * row is opened again as a new, unread alert. Returns how many were raised or reopened.
+ * row is opened again as a new, unread, unemailed alert. Returns how many were raised or
+ * reopened.
  */
 export async function insertAlerts(
   db: Executor,
@@ -49,6 +50,8 @@ export async function insertAlerts(
         createdAt: sql`now()`,
         readAt: null,
         resolvedAt: null,
+        // A new event, so it is emailed again.
+        emailedAt: null,
       },
       setWhere: isNotNull(alerts.resolvedAt),
     })

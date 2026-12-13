@@ -16,6 +16,7 @@ import { worthRetrying, runSync, type SyncOutcome } from "../sync/run-sync";
 export const SYNC_CONNECTION = "sync-connection";
 export const SYNC_ALL = "sync-all";
 export const FETCH_RATES = "fetch-rates";
+export const SEND_WARNINGS = "send-warnings";
 
 /** A connection is due when it has not synced in this long (spec 13.12). */
 export const SYNC_EVERY_HOURS = 24;
@@ -31,6 +32,9 @@ export interface SyncJob {
  * Creates the queues. `sync-connection` is "stately": for one connection there is at
  * most one job waiting and one running, so a refresh pressed twice, or a webhook that
  * arrives during the daily run, never syncs the same connection twice at once.
+ * `send-warnings` is "exclusive": one run at a time, and a run that comes due while
+ * another is going is dropped, so two runs never email the same warning. It is not
+ * retried: the next run, five minutes on, is the retry.
  */
 export async function setUpQueues(boss: PgBoss): Promise<void> {
   await boss.createQueue(SYNC_CONNECTION, {
@@ -42,6 +46,7 @@ export async function setUpQueues(boss: PgBoss): Promise<void> {
   });
   await boss.createQueue(SYNC_ALL, { policy: "short" });
   await boss.createQueue(FETCH_RATES, { policy: "short", retryLimit: 3, retryDelay: 300 });
+  await boss.createQueue(SEND_WARNINGS, { policy: "exclusive", retryLimit: 0 });
 }
 
 /**

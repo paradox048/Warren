@@ -178,6 +178,29 @@ export const alertTypeSchema = z.enum([
 ]);
 export type AlertType = z.infer<typeof alertTypeSchema>;
 
+/**
+ * Which alerts are emailed as soon as they are raised: the ones that can still be acted
+ * on before money is lost. The others wait for a weekly summary. A new alert type does
+ * not compile until it is decided here.
+ */
+export const EMAILED_AT_ONCE = {
+  shortfall: true,
+  needs_reconnect: true,
+  charged_after_cancel: true,
+  possible_duplicate: true,
+  price_increase: false,
+  new_series: false,
+  connection_failing: false,
+} as const satisfies Record<AlertType, boolean>;
+
+export type EmailedAlertType = {
+  [T in AlertType]: (typeof EMAILED_AT_ONCE)[T] extends true ? T : never;
+}[AlertType];
+
+export const EMAILED_ALERT_TYPES: readonly EmailedAlertType[] = alertTypeSchema.options.filter(
+  (type): type is EmailedAlertType => EMAILED_AT_ONCE[type],
+);
+
 export const alertSchema = z.object({
   id: idSchema,
   type: alertTypeSchema,

@@ -50,6 +50,26 @@ export function envProblems(env: Env, role: Role): string[] {
     problems.push("DATABASE_URL must start with postgres:// or postgresql://.");
   }
 
+  // Both roles: the web server serves this address, and the links in the worker's
+  // warning emails point to it.
+  let url: URL | null = null;
+  if (!set(env.APP_URL)) {
+    if (production) problems.push("APP_URL is not set. Give the address people use, https://.");
+  } else {
+    try {
+      url = new URL(env.APP_URL);
+    } catch {
+      problems.push("APP_URL is not a valid address, such as https://warren.example.com.");
+    }
+    if (url && url.protocol !== "https:" && url.protocol !== "http:") {
+      problems.push("APP_URL must start with https://.");
+    } else if (url && production && url.protocol !== "https:" && !LOOPBACK.has(url.hostname)) {
+      // Over plain http the session cookie and every balance would cross the network
+      // readable. Only a machine talking to itself is exempt.
+      problems.push("APP_URL must start with https:// in production.");
+    }
+  }
+
   if (role === "web") {
     if (!set(env.AUTH_SECRET)) {
       problems.push(
@@ -59,24 +79,6 @@ export function envProblems(env: Env, role: Role): string[] {
       problems.push(
         `AUTH_SECRET is shorter than ${MIN_AUTH_SECRET} characters. Make one with: openssl rand -base64 ${MIN_AUTH_SECRET}`,
       );
-    }
-
-    let url: URL | null = null;
-    if (!set(env.APP_URL)) {
-      if (production) problems.push("APP_URL is not set. Give the address people use, https://.");
-    } else {
-      try {
-        url = new URL(env.APP_URL);
-      } catch {
-        problems.push("APP_URL is not a valid address, such as https://warren.example.com.");
-      }
-      if (url && url.protocol !== "https:" && url.protocol !== "http:") {
-        problems.push("APP_URL must start with https://.");
-      } else if (url && production && url.protocol !== "https:" && !LOOPBACK.has(url.hostname)) {
-        // Over plain http the session cookie and every balance would cross the network
-        // readable. Only a machine talking to itself is exempt.
-        problems.push("APP_URL must start with https:// in production.");
-      }
     }
 
     // In production the app serves plain http behind a TLS proxy. Unless it believes the

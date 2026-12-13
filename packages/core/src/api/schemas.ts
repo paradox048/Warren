@@ -332,4 +332,13 @@ export const netWorthResponseSchema = z.object({
   }),
 });
 
+// --- Preferences ---------------------------------------------------------------------
+
+/** How the user wants Warren to reach them. Read and written whole. */
+export const preferencesSchema = z.object({
+  /** Email the warnings in `EMAILED_AT_ONCE` as they are raised. On unless turned off. */
+  emailWarnings: z.boolean(),
+});
+export type Preferences = z.infer<typeof preferencesSchema>;
+
 export { okSchema };

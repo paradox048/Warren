@@ -690,10 +690,10 @@ The diagram shows the first ten tables. The table below lists all seventeen in
 | `balance_snapshots` | account, date, balance, currency |
 | `recurring_series` | account, merchant, user-set name, kind (subscription, bill, income, saving), direction, interval, amount, currency, amount kind (fixed or variable), confidence, status, confirmed, last date, next expected, occurrences |
 | `recurring_price_changes` | series, date, old amount, new amount |
-| `alerts` | type, series or connection, de-duplication key, message, created, read, resolved |
+| `alerts` | type, series or connection, de-duplication key, message, created, read, resolved, emailed |
 | `fx_rates` | date, from, to, rate |
 | `set_asides` | amount, currency, created, released |
-| `user_state` | when Home was last opened |
+| `user_state` | when Home was last opened; whether warnings are emailed (no row means yes) |
 
 **Design choices.**
 
@@ -1018,6 +1018,11 @@ Phase 3 decision, but the cost structure is fixed by this design.
 | 83 | In production the web server will not start without `TRUST_PROXY=true` (unless `APP_URL` is loopback), nor with sign-up on and `RESEND_API_KEY` or `MAIL_FROM` missing | Production always sits behind a TLS proxy. Without trusting it, every signed-out caller shares one bucket, and one of them could lock everyone out of sign-in, fail the health check and block webhooks. Missing mail keys used to fail the first sign-in request while the health check stayed green |
 | 84 | Reading the two-step secret and making new backup codes need a recent sign-in, like turning two-step on or off; Better Auth's own `/revoke-session`, `/revoke-sessions` and `/revoke-other-sessions` are turned off | Either read hands over a second factor, so a stolen old session should not get one. Signing devices out goes through `/account/sessions`, which writes the security log; the built-in routes do not, and nothing in the app calls them |
 | 85 | A stored token the server cannot decrypt fails the sync as `TOKEN_UNREADABLE`, a sign-in problem: not retried, and the user is asked to sign in again, which then starts a fresh sign-in | Trying again with the same key cannot help. Reporting it as an unexpected, retryable error hid a lost or mismatched `TOKEN_ENCRYPTION_KEY` behind "Warren will try again" |
+| 86 | Shortfall, sign in again, charged after cancelling and possible duplicate are emailed within five minutes; the other alerts wait for a weekly summary. The choice is one table in `core` that every alert type must appear in | These four can still be acted on before money is lost. A price rise or a new regular charge is worth knowing but not worth an interruption. A new alert type does not compile until someone decides |
+| 87 | The worker sends a user's warning email first and marks the alerts emailed after, with an idempotency key made from the user and the exact alerts | A crash between the two then sends again rather than never; the key, which Resend holds for 24 hours, drops that second copy. Marking first would turn a failed send into a warning nobody sees |
+| 88 | One email per user per run, listing every waiting warning, most urgent first | Two things going wrong at once should not mean two emails in a minute. The subject names the most urgent one, so the reason to open it is the first thing seen |
+| 89 | A warning email holds each alert's own sentence, merchant names and amounts included, but its subject never holds either | The body is what lets someone act without signing in, and it reaches only their own inbox. A subject shows on a locked phone and in notification previews, where anyone nearby can read it |
+| 90 | Migration 0005 marks every existing alert as emailed at its creation time, and only alerts raised in the last 48 hours are ever emailed | Turning this on must not send a backlog of old, often resolved, news; an email about something long past teaches people to ignore the next one |
 
 ## Research on the home screen framing (2026-12-09)
 

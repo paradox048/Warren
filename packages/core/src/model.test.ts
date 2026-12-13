@@ -1,5 +1,11 @@
 import { describe, expect, test } from "vitest";
-import { accountSchema, isCounted, needsReview, transactionSchema } from "./model";
+import {
+  accountSchema,
+  EMAILED_ALERT_TYPES,
+  isCounted,
+  needsReview,
+  transactionSchema,
+} from "./model";
 
 const account = {
   id: "a1",
@@ -67,5 +73,16 @@ describe("which series count", () => {
   test.each(["cancelled", "dismissed", "ended"] as const)("%s series never count", (status) => {
     expect(isCounted({ ...base, status })).toBe(false);
     expect(needsReview({ ...base, status, confidence: "low" })).toBe(false);
+  });
+});
+
+describe("which alerts are emailed at once", () => {
+  test("the ones that can still save money, and none that wait for a summary", () => {
+    expect([...EMAILED_ALERT_TYPES].sort()).toEqual([
+      "charged_after_cancel",
+      "needs_reconnect",
+      "possible_duplicate",
+      "shortfall",
+    ]);
   });
 });
