@@ -26,6 +26,7 @@ import {
 import {
   listAccounts,
   listAllTransactions,
+  listHistoryStarts,
   listOpenSetAsides,
   listRates,
   listSeries,
@@ -79,12 +80,16 @@ export async function loadProjection(
   today: IsoDate,
   hypothetical?: Hypothetical,
 ) {
-  const [accounts, series, rates, setAsides, transactions] = await Promise.all([
+  const [accounts, series, rates, setAsides, transactions, historyFrom] = await Promise.all([
     listAccounts(db, userId),
     listSeries(db, userId),
     listRates(db),
     listOpenSetAsides(db, userId),
     listAllTransactions(db, userId),
+    // How far back Warren has looked is its history ranges, not its oldest transaction.
+    // Statement imports and syncs both record them, and an account the bank reports
+    // empty for months has months of history and no transactions.
+    listHistoryStarts(db, userId),
   ]);
   const projection = projectCashFlow({
     accounts,
@@ -94,6 +99,7 @@ export async function loadProjection(
     currency: DISPLAY_CURRENCY,
     setAside: setAsides.reduce((sum, s) => sum + s.amount, 0),
     transactions,
+    historyFrom,
     ...(hypothetical ? { hypothetical } : {}),
   });
   return { accounts, series, rates, transactions, projection };

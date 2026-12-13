@@ -101,6 +101,22 @@ function readBack(data: CashFlowResponse): { total: number; result: number } {
 }
 
 describe("the sum under the headline", () => {
+  test("while Warren needs more history it is the balances alone, with no spare", () => {
+    const headline: CashFlowResponse["projection"]["headline"] = {
+      state: "needs_history",
+      until: "2027-01-01",
+      shortBy: 0,
+    };
+    const data = cashFlow([
+      account("Chequing", "chequing", 124000),
+      account("Visa", "credit", -37353),
+    ]);
+    expect(written({ ...data, projection: { ...data.projection, headline } })).toEqual([
+      "$1,240.00 in Chequing",
+      "−$373.53 owed on Visa",
+    ]);
+  });
+
   test("money you have, less what is spoken for and set aside, is spare", () => {
     const data = cashFlow(
       [account("Chequing", "chequing", 250000), account("Visa", "credit", -37353)],

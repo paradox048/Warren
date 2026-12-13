@@ -47,7 +47,9 @@ export const MAX_INCOME_TERMS = 3;
 
 /**
  * The terms of the sum under the headline: what you have, less what is spoken for, plus
- * any other income expected before the horizon, less what is set aside, is spare.
+ * any other income expected before the horizon, less what is set aside, is spare. While
+ * Warren needs more history it is what you have and nothing more: it knows of no bills,
+ * so "nothing is due" and a spare figure would say more than it knows.
  */
 export function sumTerms({ projection, accounts }: CashFlowResponse): Term[] {
   const terms: Term[] = [];
@@ -110,6 +112,7 @@ export function sumTerms({ projection, accounts }: CashFlowResponse): Term[] {
       );
     }
   }
+  if (projection.headline.state === "needs_history") return terms;
 
   const committed = projection.committed;
   const first = committed[0];

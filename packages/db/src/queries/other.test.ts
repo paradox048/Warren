@@ -7,6 +7,7 @@ import {
   getAccount,
   listAccounts,
   listHistoryRanges,
+  listHistoryStarts,
   recordHistory,
   updateAccount,
   upsertProviderAccount,
@@ -171,6 +172,8 @@ describe("accounts", () => {
         { from: "2026-12-01", through: "2026-12-09" },
       ]);
       expect(await held()).toEqual(["2026-12-01", "2026-12-09"]);
+      // Warren has still seen September: history starts there, at the oldest stretch.
+      expect(await listHistoryStarts(tx, userId)).toEqual(new Map([[account.id, "2026-09-01"]]));
 
       // November ends the day before December begins, so the two join. October is still missing.
       await record("2026-11-01", "2026-11-30");

@@ -1,3 +1,4 @@
+import Link from "next/link";
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 
 const cx = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(" ");
@@ -54,19 +55,40 @@ export function PageTitle({ children }: { children: ReactNode }) {
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & { variant?: "primary" | "quiet" };
 
+const BUTTON = "min-h-11 rounded-control px-4 font-semibold";
+const PRIMARY = "border border-transparent bg-accent text-white hover:bg-accent-deep";
+
 export function Button({ variant = "quiet", className, type = "button", ...rest }: ButtonProps) {
   return (
     <button
       type={type}
       className={cx(
-        "min-h-11 rounded-control px-4 font-semibold",
-        variant === "primary"
-          ? "border border-transparent bg-accent text-white hover:bg-accent-deep"
-          : "border border-edge bg-surface text-ink hover:border-ink",
+        BUTTON,
+        variant === "primary" ? PRIMARY : "border border-edge bg-surface text-ink hover:border-ink",
         className,
       )}
       {...rest}
     />
+  );
+}
+
+/** A link that looks like the primary button: the next step, when it is on another page. */
+export function PrimaryLink({
+  href,
+  className,
+  children,
+}: {
+  href: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <Link
+      href={href}
+      className={cx(BUTTON, PRIMARY, "inline-flex items-center no-underline", className)}
+    >
+      {children}
+    </Link>
   );
 }
 

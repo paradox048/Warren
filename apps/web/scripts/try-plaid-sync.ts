@@ -31,6 +31,7 @@ import {
   listAllTransactions,
   listConnections,
   listHistoryRanges,
+  listHistoryStarts,
   listOpenSetAsides,
   listRates,
   listSeries,
@@ -214,6 +215,7 @@ async function summarise(db: Db, userId: string, today: IsoDate): Promise<void> 
       today,
       setAside,
       transactions,
+      historyFrom: await listHistoryStarts(db, userId),
     });
     const headline = headlineFor(projection);
     console.log(

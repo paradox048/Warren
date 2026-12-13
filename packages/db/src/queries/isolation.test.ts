@@ -12,6 +12,7 @@ import {
   getAccount,
   listAccounts,
   listHistoryRanges,
+  listHistoryStarts,
   recordHistory,
   updateAccount,
   upsertProviderAccount,
@@ -138,7 +139,10 @@ async function world(tx: Tx) {
 describe("reading as another user returns nothing", () => {
   test("lists are empty", () =>
     withRollback(async (tx) => {
-      const { mallory } = await world(tx);
+      const { alice, mallory, account } = await world(tx);
+      await recordHistory(tx, alice, account.id, { from: "2026-11-01", through: "2026-11-06" });
+      expect(await listHistoryStarts(tx, alice)).toEqual(new Map([[account.id, "2026-11-01"]]));
+      expect(await listHistoryStarts(tx, mallory)).toEqual(new Map());
       expect(await listAccounts(tx, mallory)).toEqual([]);
       expect(await listConnections(tx, mallory)).toEqual([]);
       expect(await listAllTransactions(tx, mallory)).toEqual([]);

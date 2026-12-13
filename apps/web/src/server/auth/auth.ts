@@ -123,6 +123,10 @@ export function createAuth(settings: AuthSettings) {
     emailVerification: {
       sendOnSignUp: purpose.kind === "app",
       sendOnSignIn: true,
+      // Off on purpose. Anyone can sign up with someone else's address and a password of
+      // their own. If confirming signed the owner in, the owner would land in that account,
+      // and might connect a bank to it, while the other person still knew its password.
+      // Signing in by hand sends the owner to a password reset instead, which locks them out.
       autoSignInAfterVerification: false,
       expiresIn: 60 * 60,
       sendVerificationEmail: async ({ user, token }) =>

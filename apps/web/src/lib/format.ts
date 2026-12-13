@@ -3,7 +3,13 @@
  * arguments: "today" is always passed in, never read from the clock, so the same data
  * renders the same way on the server, in the browser and in tests.
  */
-import { addDays, daysBetween, type Interval, type IsoDate } from "@warren/core";
+import {
+  addDays,
+  daysBetween,
+  type HeadlineState,
+  type Interval,
+  type IsoDate,
+} from "@warren/core";
 
 const MINUS = "\u2212";
 
@@ -70,13 +76,7 @@ export const INTERVAL_LABEL: Readonly<Record<Interval, string>> = {
 };
 
 export interface HeadlineInput {
-  readonly state:
-    | "no_accounts"
-    | "short"
-    | "short_unless_set_aside"
-    | "covered_pay_due"
-    | "covered_until_payday"
-    | "covered_until_month_end";
+  readonly state: HeadlineState;
   readonly until: IsoDate;
   readonly shortBy: number;
 }
@@ -100,6 +100,8 @@ export function headlineText(
   switch (headline.state) {
     case "no_accounts":
       return "Add an account to see where you stand.";
+    case "needs_history":
+      return "Warren knows your balance, not your bills yet.";
     case "covered_until_payday":
       return `Everything is covered until ${payOn(headline.until, today)}.`;
     case "covered_pay_due":

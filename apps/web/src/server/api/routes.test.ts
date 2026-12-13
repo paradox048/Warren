@@ -922,6 +922,40 @@ describe("cash flow, set aside, what-if and kept", () => {
   );
 
   test(
+    "a newcomer with one account added by hand is told Warren knows the balance, not the bills",
+    apiTest(async (t) => {
+      const created = await t.call(accountsRoute.POST, "POST", "/accounts", {
+        json: { name: "Chequing", type: "chequing", currency: "CAD", balance: 124000 },
+      });
+      const id: string = created.body.account.id;
+      const home = async () =>
+        (await t.call(cashFlowRoute.GET, "GET", "/cash-flow")).body.projection;
+      expect(await home()).toMatchObject({
+        spendableNow: 124000,
+        chargesCounted: 0,
+        headline: { state: "needs_history", until: "2027-01-01", shortBy: 0 },
+      });
+
+      // A statement covering 60 days is history enough, though nothing in it repeats.
+      const form = new FormData();
+      form.set(
+        "file",
+        new Blob(["2026-10-10,COFFEE,4.25,\n2026-12-08,BOOKS,30.00,\n"]),
+        "statement.csv",
+      );
+      const imported = await t.call(importRoute.POST, "POST", `/accounts/${id}/import`, {
+        params: { id },
+        form,
+      });
+      expect(imported.status).toBe(200);
+      expect(await home()).toMatchObject({
+        chargesCounted: 0,
+        headline: { state: "covered_until_month_end" },
+      });
+    }),
+  );
+
+  test(
     "setting money aside lowers spare by exactly that; undo restores it",
     apiTest(async (t) => {
       const created = await t.call(setAsidesRoute.POST, "POST", "/set-asides", {

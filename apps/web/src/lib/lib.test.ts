@@ -85,6 +85,11 @@ describe("the headline", () => {
       "Add an account to see where you stand.",
     );
   });
+  test("says Warren knows only the balance while it has too little history", () => {
+    expect(headlineText(h("needs_history", 0, "2027-01-01"), "month_end", TODAY)).toBe(
+      "Warren knows your balance, not your bills yet.",
+    );
+  });
   test("the label under the spare figure", () => {
     expect(spareUntil("2026-12-11", "payday", TODAY)).toBe("spare until Friday");
     expect(spareUntil("2027-01-01", "month_end", TODAY)).toBe("spare until the end of December");

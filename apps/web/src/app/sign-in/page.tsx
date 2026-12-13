@@ -70,9 +70,12 @@ export default function SignInPage() {
       lead="See whether you are covered until payday."
       footer={
         <>
-          <p className="m-0">
-            New to Warren? <Link href="/sign-up">Create an account</Link>
-          </p>
+          <Link
+            href="/sign-up"
+            className="flex min-h-11 items-center justify-center rounded-control border border-edge bg-surface px-4 text-[15px] font-semibold text-ink no-underline hover:border-ink hover:text-ink"
+          >
+            New to Warren? Create an account
+          </Link>
           <p className="m-0">
             <Link href="/forgot-password">Forgot your password?</Link>
           </p>

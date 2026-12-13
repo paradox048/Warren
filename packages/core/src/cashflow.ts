@@ -25,6 +25,12 @@ import { monthlyAmount, type AlertDraft } from "./recurring/reconcile";
 export const LOOK_AHEAD_DAYS = 30;
 
 /**
+ * Less history than this cannot have found a monthly bill: one is found from its second
+ * charge, and only two months always hold two.
+ */
+export const MIN_HISTORY_DAYS = 60;
+
+/**
  * How often a deposit must come to be the pay that sets the horizon (spec 13.8). A
  * deposit that comes every three months or once a year never is, however large.
  */
@@ -116,6 +122,11 @@ export interface CashFlowProjection {
   /** There is a shortfall, and there would be none if the set-aside money were used. */
   readonly shortfallOnlyFromSetAside: boolean;
   readonly spendingAccountCount: number;
+  /**
+   * Days from the first day of history Warren holds on any spending account to today.
+   * Zero when it holds none.
+   */
+  readonly historyDays: number;
   /** Number of recurring charges the figure is based on. */
   readonly chargesCounted: number;
   /** Number of possible recurring charges left out because the user has not confirmed them. */
@@ -138,6 +149,11 @@ export interface CashFlowInput {
    * ahead of its date (spec 14.12). Without them every expected deposit is still expected.
    */
   readonly transactions?: readonly PostedTransaction[];
+  /**
+   * The first day of history Warren holds for each account, by account id. An account
+   * that is not here has none, and so does every account when this is left out.
+   */
+  readonly historyFrom?: ReadonlyMap<string, IsoDate>;
 }
 
 export type PostedTransaction = Pick<
@@ -237,6 +253,10 @@ export function projectCashFlow(input: CashFlowInput): CashFlowProjection {
     (total, a) => total + toDisplay(a.balance, a.currency),
     0,
   );
+  const firstHeld = [...spending.keys()]
+    .flatMap((id) => input.historyFrom?.get(id) ?? [])
+    .sort()[0];
+  const historyDays = firstHeld === undefined ? 0 : Math.max(0, daysBetween(firstHeld, today));
 
   const onSpending = input.series.filter((s) => spending.has(s.accountId));
   const counted = onSpending.filter(isCounted);
@@ -408,6 +428,7 @@ export function projectCashFlow(input: CashFlowInput): CashFlowProjection {
     shortfall: lowestBeforeHorizon < 0,
     shortfallOnlyFromSetAside: lowestBeforeHorizon < 0 && lowestBeforeHorizon + setAside >= 0,
     spendingAccountCount: spending.size,
+    historyDays,
     chargesCounted: outgoing.length,
     awaitingReview: onSpending.filter(needsReview).length,
   };
@@ -436,6 +457,8 @@ export function shortfallAlert(projection: CashFlowProjection): AlertDraft | nul
 
 export type HeadlineState =
   | "no_accounts"
+  /** Too little history to have found a bill, and no recurring outflow counted. */
+  | "needs_history"
   | "short"
   | "short_unless_set_aside"
   | "covered_pay_due"
@@ -453,6 +476,10 @@ export interface Headline {
 /**
  * Which headline Home shows (spec 14.3). Worked out here so that every client words
  * the same situation the same way.
+ *
+ * A shortfall is said even with no history: it is true whatever else is missing. Being
+ * covered is not said while Warren holds too little history to have found a bill and
+ * counts none, found or confirmed.
  */
 export function headlineFor(projection: CashFlowProjection): Headline {
   const until = projection.horizon;
@@ -463,6 +490,9 @@ export function headlineFor(projection: CashFlowProjection): Headline {
       until,
       shortBy: -projection.lowestBeforeHorizon,
     };
+  }
+  if (projection.chargesCounted === 0 && projection.historyDays < MIN_HISTORY_DAYS) {
+    return { state: "needs_history", until, shortBy: 0 };
   }
   const state =
     projection.horizonReason === "payday"

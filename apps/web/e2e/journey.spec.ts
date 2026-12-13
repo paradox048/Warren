@@ -29,20 +29,33 @@ test("sign in, import statements, and use the home screen", async ({ page }) => 
     page.getByRole("heading", { level: 1, name: "Add an account to see where you stand." }),
   ).toBeVisible();
 
-  // Two accounts by hand, each filled from a statement.
+  // Two accounts by hand.
   await page.getByRole("link", { name: "Accounts", exact: true }).click();
   const add = page.getByRole("region", { name: "Add an account" });
-  for (const [name, type, statement] of [
+  const accounts = [
     ["Everyday Chequing", "Chequing", statements.chequing],
     ["Cashback Visa", "Credit card", statements.card],
-  ] as const) {
+  ] as const;
+  for (const [name, type, statement] of accounts) {
     await add.getByLabel("Name").fill(name);
     await add.getByLabel("Type").selectOption({ label: type });
     await add.getByLabel(/Balance|Amount owed/).fill(statement.balance);
     await add.getByRole("button", { name: "Add account" }).click();
-    const row = page.getByRole("listitem").filter({ hasText: name });
-    await expect(row).toBeVisible();
+    await expect(page.getByRole("listitem").filter({ hasText: name })).toBeVisible();
+  }
 
+  // With balances and no history, Home claims nothing about bills, and says what to do.
+  await page.getByRole("link", { name: "Home", exact: true }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+    "Warren knows your balance, not your bills yet.",
+  );
+  await expect(page.getByTestId("spare")).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "The next 30 days" })).toHaveCount(0);
+  await page.getByRole("link", { name: "Import or connect" }).click();
+
+  // Each account filled from a statement.
+  for (const [name, , statement] of accounts) {
+    const row = page.getByRole("listitem").filter({ hasText: name });
     await row.getByRole("button", { name: "Import a statement" }).click();
     await row.getByLabel("Statement file").setInputFiles(statement.file);
     await row.getByRole("button", { name: "Import", exact: true }).click();

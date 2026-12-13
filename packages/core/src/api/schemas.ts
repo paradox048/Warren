@@ -183,6 +183,7 @@ export const projectedItemSchema = z.object({
 export const headlineSchema = z.object({
   state: z.enum([
     "no_accounts",
+    "needs_history",
     "short",
     "short_unless_set_aside",
     "covered_pay_due",

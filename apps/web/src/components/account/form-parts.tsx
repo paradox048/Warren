@@ -6,7 +6,8 @@ export const fieldClass =
 
 /**
  * What Warren's Home says, with made-up figures: the one sentence the product exists to
- * answer, set as Home sets it. Shown beside sign-in and sign-up on wide screens.
+ * answer, set as Home sets it. Beside sign-in and sign-up on wide screens, above them on
+ * phones, so a newcomer sees what Warren is for before being asked for anything.
  */
 function Example() {
   const terms = [
@@ -16,8 +17,8 @@ function Example() {
     { sign: "=", amount: "$909.35", label: "spare until Friday", spare: true },
   ];
   return (
-    <section aria-label="An example of Home" className="hidden flex-col gap-6 lg:flex">
-      <p className="m-0 max-w-[12em] font-display text-[clamp(44px,5vw,64px)] leading-[1.02] font-semibold tracking-[-0.03em]">
+    <section aria-label="An example of Home" className="flex flex-col gap-4 lg:gap-6">
+      <p className="m-0 max-w-[12em] font-display text-[34px] leading-[1.04] font-semibold tracking-[-0.03em] lg:text-[clamp(44px,5vw,64px)] lg:leading-[1.02]">
         Everything is covered until Friday’s pay.
       </p>
       <div className="n flex flex-wrap items-start gap-x-[18px] gap-y-2.5">
@@ -29,7 +30,9 @@ function Example() {
               </span>
             ) : null}
             <div className="flex flex-col">
-              <span className={`text-xl font-semibold ${term.spare ? "text-accent" : ""}`}>
+              <span
+                className={`text-lg font-semibold lg:text-xl ${term.spare ? "text-accent" : ""}`}
+              >
                 {term.amount}
               </span>
               <span className="text-[13px] text-muted">{term.label}</span>
@@ -47,7 +50,7 @@ function Example() {
 
 /**
  * The frame every signed-out page shares: the name, a heading, a line, then the form.
- * With `example`, wide screens also show what Home looks like, so the first page a person
+ * With `example`, the page also shows what Home looks like, so the first page a person
  * meets already says what Warren is for.
  */
 export function AuthFrame({
@@ -65,12 +68,12 @@ export function AuthFrame({
 }) {
   return (
     <main className="mx-auto flex min-h-screen max-w-[1180px] flex-col justify-center px-6 py-10 lg:px-12">
-      <p className="m-0 mb-10 font-display text-[26px] font-bold tracking-[-0.02em] lg:mb-14">
+      <p className="m-0 mb-8 font-display text-[26px] font-bold tracking-[-0.02em] lg:mb-14">
         Warren
       </p>
       <div
         className={
-          example ? "grid items-center gap-12 lg:grid-cols-[minmax(0,1fr)_400px] lg:gap-20" : "flex"
+          example ? "grid items-center gap-10 lg:grid-cols-[minmax(0,1fr)_400px] lg:gap-20" : "flex"
         }
       >
         {example ? <Example /> : null}

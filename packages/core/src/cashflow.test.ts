@@ -8,6 +8,7 @@ import {
   upcomingOccurrences,
   type PostedTransaction,
 } from "./cashflow";
+import { addDays } from "./dates";
 import type { FxRate } from "./fx";
 import type { Account, RecurringSeries } from "./model";
 
@@ -71,13 +72,16 @@ const pay = (overrides: Partial<RecurringSeries> = {}) =>
     ...overrides,
   });
 
+/** History held on each account since early in the year: long enough to have found any bill. */
+const heldAll = (accounts: Account[]) => new Map(accounts.map((a) => [a.id, "2026-01-01"]));
+
 function project(
   list: RecurringSeries[],
   accounts: Account[] = [chequing, card],
   today = TODAY,
   rates: FxRate[] = [],
 ) {
-  return projectCashFlow({ accounts, series: list, rates, today });
+  return projectCashFlow({ accounts, series: list, rates, today, historyFrom: heldAll(accounts) });
 }
 
 describe("spendable now", () => {
@@ -816,6 +820,7 @@ describe("the outlook: what the 30-day card says (spec 14.6, 14.9)", () => {
       series: list,
       rates: [],
       today: DAY,
+      historyFrom: heldAll([chequing]),
       ...(hypothetical ? { hypothetical } : {}),
     });
 
@@ -1099,5 +1104,67 @@ describe("headline (spec 14.3)", () => {
   });
   test("no spending accounts", () => {
     expect(headlineFor(project([], [savings])).state).toBe("no_accounts");
+  });
+});
+
+describe("a newcomer's headline (spec 14.3)", () => {
+  // One chequing account added by hand with $1,240.00 in it, and nothing imported.
+  const added: Account = { ...chequing, balance: 124000 };
+  const headline = (
+    list: RecurringSeries[],
+    historyFrom: ReadonlyMap<string, string>,
+    accounts: Account[] = [added],
+  ) =>
+    headlineFor(projectCashFlow({ accounts, series: list, rates: [], today: TODAY, historyFrom }));
+  const heldFor = (days: number) => new Map([["chq", addDays(TODAY, -days)]]);
+  const rent = (lastDate: string, amount = 150000) =>
+    series({
+      accountId: "chq",
+      merchant: "LANDLORD",
+      kind: "bill",
+      amount,
+      confidence: "low",
+      confirmed: true,
+      lastDate,
+    });
+
+  test("with no history Warren knows the balance and not the bills", () => {
+    expect(headline([], new Map())).toEqual({
+      state: "needs_history",
+      until: "2027-01-01",
+      shortBy: 0,
+    });
+  });
+
+  test("59 days of history is too few to have found a monthly bill, and 60 is enough", () => {
+    expect(headline([], heldFor(59)).state).toBe("needs_history");
+    expect(headline([], heldFor(60)).state).toBe("covered_until_month_end");
+  });
+
+  test("only history on a spending account counts", () => {
+    const savingsSeen = new Map([["sav", "2026-01-01"]]);
+    expect(headline([], savingsSeen, [added, savings]).state).toBe("needs_history");
+  });
+
+  test("pay found in a month of history is not a bill", () => {
+    expect(headline([pay()], heldFor(30)).state).toBe("needs_history");
+  });
+
+  test("a bill the user confirmed is counted, so Warren says covered", () => {
+    // Due on the 15th, before the end of the month.
+    expect(headline([rent("2026-11-15", 50000)], new Map()).state).toBe("covered_until_month_end");
+    // Not due until January 5, after it: the user has still told Warren of a bill.
+    expect(headline([rent("2026-12-05", 50000)], new Map()).state).toBe("covered_until_month_end");
+  });
+
+  test("a shortfall is said even with no history", () => {
+    expect(headline([], new Map(), [{ ...added, balance: -5000 }])).toMatchObject({
+      state: "short",
+      shortBy: 5000,
+    });
+    expect(headline([rent("2026-11-15")], new Map())).toMatchObject({
+      state: "short",
+      shortBy: 26000,
+    });
   });
 });

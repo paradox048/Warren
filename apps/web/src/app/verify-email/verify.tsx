@@ -62,8 +62,13 @@ export function VerifyEmail() {
   }
   return (
     <AuthFrame title="Address confirmed">
-      <Done>Your email address is confirmed. You can sign in now.</Done>
-      <Link href="/sign-in" className="font-semibold">
+      <Done>
+        Your email address is confirmed. Sign in to see whether your money lasts until payday.
+      </Done>
+      <Link
+        href="/sign-in"
+        className="flex min-h-11 items-center justify-center rounded-control bg-accent px-4 font-semibold text-white no-underline hover:bg-accent-deep hover:text-white"
+      >
         Sign in
       </Link>
     </AuthFrame>

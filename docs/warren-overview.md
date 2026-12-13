@@ -108,7 +108,7 @@ Home is the product's argument. From top to bottom:
 
 | Part | What it shows | Rule worth knowing |
 |---|---|---|
-| Headline | A sentence: "Everything is covered until Friday's pay." | It never contains a dollar figure when the user is covered. When short it says by how much and before when. Six states, chosen on the server (`headlineFor`) so every client words them the same |
+| Headline | A sentence: "Everything is covered until Friday's pay." | It never contains a dollar figure when the user is covered. When short it says by how much and before when. Seven states, chosen on the server (`headlineFor`) so every client words them the same. With under 60 days of history and no counted bill it says "Warren knows your balance, not your bills yet" instead of covered |
 | The sum | Each day-to-day balance, minus spoken for, plus each expected deposit, minus set aside, equals spare | The printed terms always add up to the printed spare. More than three accounts collapse to a total that opens a list. A balance more than a day old shows its date |
 | Basis line | "Based on N regular charges", and how many are waiting for a yes or no | Low-confidence detections are left out of the figure until the user answers |
 | Usual pace | "By this point you have usually spent $A. This period: $B." | Median of the user's own last pay periods (up to six). Shown only with three or more completed periods |

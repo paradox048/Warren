@@ -4,9 +4,10 @@ import {
   type Account,
   type AccountType,
   type AccountWithHistory,
+  type IsoDate,
   type RegisteredType,
 } from "@warren/core";
-import { and, asc, eq, isNotNull, isNull } from "drizzle-orm";
+import { and, asc, eq, isNotNull, isNull, min } from "drizzle-orm";
 import type { Executor } from "../client";
 import { accounts, historyRanges, transactions } from "../schema";
 import { toAccount } from "./rows";
@@ -168,6 +169,24 @@ export async function listHistoryRanges(
     .from(historyRanges)
     .where(and(eq(historyRanges.userId, userId), eq(historyRanges.accountId, accountId)))
     .orderBy(asc(historyRanges.start));
+}
+
+/**
+ * The first day of the oldest stretch recorded for each of the user's accounts, by
+ * account id. An account with no stretch recorded is not in it.
+ */
+export async function listHistoryStarts(
+  db: Executor,
+  userId: string,
+): Promise<Map<string, IsoDate>> {
+  const rows = await db
+    .select({ accountId: historyRanges.accountId, from: min(historyRanges.start) })
+    .from(historyRanges)
+    .where(eq(historyRanges.userId, userId))
+    .groupBy(historyRanges.accountId);
+  const starts = new Map<string, IsoDate>();
+  for (const row of rows) if (row.from !== null) starts.set(row.accountId, row.from);
+  return starts;
 }
 
 /** Names compared without regard to case or spacing. */

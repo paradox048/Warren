@@ -118,7 +118,11 @@ export function Sum({ data }: { data: CashFlowResponse }) {
     <div
       className="n flex flex-wrap items-start gap-x-[18px] gap-y-2.5"
       role="group"
-      aria-label="How the spare figure is worked out"
+      aria-label={
+        data.projection.headline.state === "needs_history"
+          ? "What you have"
+          : "How the spare figure is worked out"
+      }
     >
       {terms.map((term, index) => (
         <div key={index} className="flex items-start gap-[18px]">

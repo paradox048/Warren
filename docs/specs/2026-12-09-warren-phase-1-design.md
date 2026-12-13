@@ -738,7 +738,27 @@ is covered.
 | Covered, pay due but not posted | "Everything is covered. Your pay is due." |
 | Covered, no known income | "Everything is covered until the end of <month>." |
 | Shortfall | "You are $X short before <weekday>'s pay." (or "before your pay on <month day>" when more than six days away, or "before the end of <month>") |
-| No spending account | An invitation to add or import an account |
+| Too little history | "Warren knows your balance, not your bills yet." |
+| No spending account | An invitation to connect a bank, or add an account and import a statement, with a button to Accounts |
+
+**Too little history.** Home never says covered before Warren could have found a
+bill. While no recurring outflow is counted and Warren holds less than 60 days of
+history (from the first day held on any spending account to today; none at all
+counts as zero), the headline is "Warren knows your balance, not your bills yet."
+A monthly bill is found from its second charge, and only two months of history
+always hold two. A shortfall is still said, because it is true whatever else is
+missing. A counted outflow ends the state, whenever it is due: the user has told
+Warren about a bill, or Warren has found one. History is the stretches that
+statement imports and syncs record, not the oldest transaction, so an account the
+bank reports empty still counts the days it covered.
+
+In this state the sum is the balances alone, with nothing spoken for and no
+spare, and one next step follows: "Import the last three months from your bank,
+or connect it, and Warren will find your pay, rent and bills on its own," with a
+button to Accounts. The 30-day card, kept, the digest, spoken for and the two
+summaries are not shown: each would state something Warren cannot know yet, and a
+flat line on a chart reads as a forecast whatever sentence sits beside it. Charges
+waiting for a yes or no are still shown; a yes counts a bill and ends the state.
 
 Under the headline Home always shows the sum, so the figure can be checked:
 each spending account's balance (with "as of <date>" when it is more than a
