@@ -24,10 +24,19 @@ x-app-env: &app-env
   RESEND_API_KEY: ${RESEND_API_KEY:-}
   MAIL_FROM: ${MAIL_FROM:-}
 
+# Docker keeps container logs forever by default, which fills the disk in time. Each
+# service keeps at most 5 files of 10 MB.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "5"
+
 services:
   postgres:
     image: postgres:17
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_USER: warren
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
@@ -46,6 +55,7 @@ services:
       context: .
       target: worker
     restart: unless-stopped
+    logging: *logging
     environment:
       <<: *app-env
     depends_on:
@@ -57,6 +67,7 @@ services:
       context: .
       target: web
     restart: unless-stopped
+    logging: *logging
     environment:
       <<: *app-env
       AUTH_SECRET: ${AUTH_SECRET:?set AUTH_SECRET}

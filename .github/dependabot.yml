@@ -1,0 +1,19 @@
+# Opens pull requests for outdated dependencies, GitHub Actions and base images, once a
+# week. Minor and patch updates of npm packages arrive together in one pull request.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly

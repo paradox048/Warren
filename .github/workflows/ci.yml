@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Weekly, so a new advisory against what ships fails the audit job even in a week
+  # with no pushes.
+  schedule:
+    - cron: "17 9 * * 1"
 
 permissions:
   contents: read
@@ -29,9 +33,9 @@ jobs:
       DATABASE_URL: postgres://warren:warren_dev@127.0.0.1:5433/warren
       NEXT_TELEMETRY_DISABLED: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -46,18 +50,19 @@ jobs:
   audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      # No pnpm cache here: this job installs nothing, so on a cache miss the cache step
+      # would find no store to save and fail the job.
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
-          cache: pnpm
       - run: pnpm audit --prod --audit-level high
 
   # Both images still build from a clean checkout.
   docker:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: docker build --target web .
       - run: docker build --target worker .
