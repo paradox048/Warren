@@ -540,6 +540,33 @@ describe("ended series", () => {
     // Last charge 2026-11-01; the December charge is eight days late.
     expect(detect(txs, [card()])[0]).toMatchObject({ lastDate: "2026-11-01", ended: false });
   });
+
+  test("days Warren holds no history for do not end a series", () => {
+    // The same Crave charges, last on 2026-08-10, from statements that end on
+    // 2026-08-31. The September and October charges are missing only from days no
+    // statement covers, so nothing says they never came.
+    const txs = repeat({
+      accountId: "card",
+      description: "CRAVE",
+      amount: -9.99,
+      from: "2026-03-10",
+      count: 6,
+      interval: "monthly",
+    });
+    const imported = account("credit", { id: "card", historyThrough: "2026-08-31" });
+    expect(detect(txs, [imported])[0]).toMatchObject({ lastDate: "2026-08-10", ended: false });
+    // Once a statement covers October 15, five days past the second missed date:
+    const later = account("credit", { id: "card", historyThrough: "2026-10-15" });
+    expect(detect(txs, [later])[0]).toMatchObject({ ended: true });
+  });
+
+  test("a known merchant's single charge is still proposed while no history covers its next date", () => {
+    // One Rogers charge on 2026-08-10, from a statement that ends on 2026-08-31.
+    const txs = [tx({ accountId: "card", date: "2026-08-10", amount: -85, description: "ROGERS" })];
+    expect(detect(txs, [card()])).toEqual([]);
+    const imported = account("credit", { id: "card", historyThrough: "2026-08-31" });
+    expect(detect(txs, [imported]).map((s) => [s.merchant, s.ended])).toEqual([["ROGERS", false]]);
+  });
 });
 
 describe("determinism", () => {

@@ -48,7 +48,7 @@ export interface DetectedSeries {
   readonly lastDate: IsoDate;
   readonly nextDate: IsoDate;
   readonly occurrences: number;
-  /** Two expected charges in a row have been missed. */
+  /** Two expected charges in a row are missing from the days Warren holds. */
   readonly ended: boolean;
   readonly transactionIds: readonly string[];
   readonly priceChanges: readonly DetectedPriceChange[];
@@ -291,7 +291,7 @@ function toSeries(
   group: Group,
   run: readonly Transaction[],
   fit: Pick<IntervalFit, "interval" | "skipped">,
-  today: IsoDate,
+  heldThrough: IsoDate,
   proposedFromKnownList: boolean,
 ): DetectedSeries {
   const last = run.at(-1) as Transaction;
@@ -326,7 +326,7 @@ function toSeries(
     lastDate: last.date,
     nextDate: addInterval(last.date, fit.interval),
     occurrences: run.length,
-    ended: hasEnded(last.date, fit.interval, today),
+    ended: hasEnded(last.date, fit.interval, heldThrough),
     transactionIds: run.map((t) => t.id),
     priceChanges: amountKind === "fixed" ? findPriceChanges(run) : [],
   };
@@ -438,7 +438,7 @@ function extendIntoNewPrice(run: Run, rest: Transaction[]): Run {
   return { ...run, transactions };
 }
 
-function detectGroup(group: Group, today: IsoDate): DetectedSeries[] {
+function detectGroup(group: Group, heldThrough: IsoDate): DetectedSeries[] {
   // 1. Exact prices first. A subscription charges the same amount each time, so the
   //    charges at one price are looked at on their own. This finds a subscription even
   //    when the same merchant also has one-off purchases, and tells two plans apart.
@@ -461,7 +461,7 @@ function detectGroup(group: Group, today: IsoDate): DetectedSeries[] {
   const looseRun = rest.length > 0 ? findRun(rest, group.direction) : null;
   const runs = mergeConsecutive(looseRun ? [...exactRuns, looseRun] : exactRuns);
   if (runs.length > 0) {
-    return runs.map((run) => toSeries(group, run.transactions, run, today, false));
+    return runs.map((run) => toSeries(group, run.transactions, run, heldThrough, false));
   }
 
   // 3. No schedule can be proven yet. A merchant known to bill on a schedule is still
@@ -470,9 +470,9 @@ function detectGroup(group: Group, today: IsoDate): DetectedSeries[] {
   if (known && group.direction === "outflow") {
     const last = [...group.transactions].sort(byDate).at(-1) as Transaction;
     const nextDue = addInterval(last.date, known.interval);
-    const stillPlausible = daysBetween(nextDue, today) <= TOLERANCE_DAYS[known.interval];
+    const stillPlausible = daysBetween(nextDue, heldThrough) <= TOLERANCE_DAYS[known.interval];
     if (stillPlausible) {
-      return [toSeries(group, [last], { interval: known.interval, skipped: 0 }, today, true)];
+      return [toSeries(group, [last], { interval: known.interval, skipped: 0 }, heldThrough, true)];
     }
   }
   return [];
@@ -482,11 +482,22 @@ function detectGroup(group: Group, today: IsoDate): DetectedSeries[] {
  * Finds every recurring series in a user's transactions: subscriptions and bills, pay
  * deposits, and regular transfers to savings or investments.
  *
+ * A charge is judged missing only on days Warren holds the account's transactions for:
+ * up to the account's `historyThrough`, never after today, and up to today when it is
+ * not known. For someone who imports statements, the days since the last one show
+ * nothing either way, so they never end a series or rule out a proposed one.
+ *
  * Pure: the same transactions and the same `today` always give the same answer.
  */
 export function detectRecurring(input: DetectInput): DetectedSeries[] {
+  const heldThrough = new Map(
+    input.accounts.map((a) => {
+      const through = a.historyThrough ?? null;
+      return [a.id, through !== null && through < input.today ? through : input.today];
+    }),
+  );
   return buildGroups(input)
-    .flatMap((group) => detectGroup(group, input.today))
+    .flatMap((group) => detectGroup(group, heldThrough.get(group.accountId) ?? input.today))
     .sort(
       (a, b) =>
         a.accountId.localeCompare(b.accountId) ||

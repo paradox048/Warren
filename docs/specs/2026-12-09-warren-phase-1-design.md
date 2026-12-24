@@ -592,7 +592,12 @@ account, merchant, direction and interval, and by nearest amount when several
 share those. User decisions stay on the stored row.
 
 **Ended.** A series is `ended` once two consecutive expected dates have passed
-by more than the tolerance without a charge.
+by more than the tolerance without a charge. Passed means passed within the
+days Warren holds the account's transactions for: up to the last day of its
+newest history and never after today, or up to today when none is recorded.
+The days after the last imported statement show nothing either way, so they
+never end a series, and a known merchant's single charge is still proposed
+while they hide its next date.
 
 Two further rules, found by running Plaid's sandbox data through the detector:
 
