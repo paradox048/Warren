@@ -53,7 +53,10 @@ export interface ProjectedItem {
   readonly date: IsoDate;
   /** In the display currency. Negative for a charge, positive for income. */
   readonly amount: number;
-  /** Expected before today and still not seen, but within its tolerance. */
+  /**
+   * Expected before today and still not seen, but not missed: within its tolerance, or a
+   * charge expected after the date of the balance it would come out of.
+   */
   readonly overdue: boolean;
   /** Projected spendable balance once this item has happened. */
   readonly balanceAfter: number;
@@ -186,19 +189,24 @@ interface Occurrence {
  * Expected dates of a series from today up to, but not including, `end` (spec 13.8).
  *
  * Dates are the last charge plus whole intervals. One that passed more than the
- * tolerance ago without a charge was missed and is skipped. One that passed within the
- * tolerance is overdue: still expected, and placed at today.
+ * tolerance before `missedBy` without a charge was missed and is skipped. Any other
+ * that has passed is overdue: still expected, and placed at today.
+ *
+ * `missedBy` is today unless a charge would come out of a balance dated earlier: then
+ * it is that date, so a charge expected after it is overdue however long ago that was.
  */
 export function upcomingOccurrences(
   series: Pick<RecurringSeries, "lastDate" | "interval">,
   today: IsoDate,
   end: IsoDate,
+  missedBy: IsoDate = today,
 ): Occurrence[] {
   const tolerance = TOLERANCE_DAYS[series.interval];
+  const judgedOn = missedBy < today ? missedBy : today;
   const out: Occurrence[] = [];
   for (let k = 1; k < 1000; k++) {
     const expected = addInterval(series.lastDate, series.interval, k);
-    if (daysBetween(expected, today) > tolerance) continue; // missed
+    if (daysBetween(expected, judgedOn) > tolerance) continue; // missed
     const overdue = expected < today;
     const date = overdue ? today : expected;
     if (date >= end) break;
@@ -271,10 +279,16 @@ export function projectCashFlow(input: CashFlowInput): CashFlowProjection {
   );
   const outgoing = counted.filter((s) => s.kind !== "income");
 
+  // A stale balance never makes the answer rosier (spec 13.8). A charge expected after
+  // the day its account's balance is from is not in that balance, so it is owed until
+  // Warren sees it. A deposit Warren has not seen is never counted, so for income
+  // "missed" is still judged against today: judged against the balance's date, every
+  // pay since then would read as late and pull the horizon in to tomorrow.
   // A deposit that has already posted ahead of its date is not expected again.
   const posted = input.transactions ?? [];
   const stillExpected = (s: RecurringSeries, end: IsoDate) => {
-    const all = upcomingOccurrences(s, today, end);
+    const balanceDate = spending.get(s.accountId)?.balanceAsOf ?? today;
+    const all = upcomingOccurrences(s, today, end, s.kind === "income" ? today : balanceDate);
     if (s.kind !== "income" || posted.length === 0) return all;
     return all.filter((occurrence) => !hasArrived(s, occurrence.expected, today, posted));
   };

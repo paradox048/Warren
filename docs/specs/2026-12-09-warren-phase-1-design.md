@@ -612,6 +612,16 @@ Two further rules, found by running Plaid's sandbox data through the detector:
   without a charge is treated as missed and skipped. One that has passed but is
   still within tolerance is **overdue**: it is still committed, and is shown at
   today's date.
+- **A balance older than today.** A balance is true only as of its date, which
+  for a statement import is often weeks ago. A stale balance never makes the
+  answer rosier. For a charge, missed is judged against the date of the
+  balance it would come out of instead of today: a charge expected after that
+  date and not seen is not in the balance, so it is overdue, committed and
+  shown at today, however long ago it was due. One expected more than the
+  tolerance before that date would be in the balance, and is missed as before.
+  A deposit is still judged against today, so one expected after the balance
+  date and not seen is never counted, and a pay since then does not read as
+  late. With no balance date, or one from today, nothing changes.
 - **Committed** is every occurrence of a counted subscription, bill or saving
   that is overdue, or expected on or after today and **before** the horizon.
   The horizon day itself is excluded: a charge due on payday is paid from the

@@ -192,6 +192,105 @@ describe("boundaries", () => {
   });
 });
 
+describe("a balance older than today (spec 13.8)", () => {
+  // The chequing balance is from a statement that ended on payday, 2026-11-27, twelve
+  // days ago. The card's balance is from today.
+  const statement: Account = { ...chequing, balance: 200000, balanceAsOf: "2026-11-27" };
+  // Rent of $1,950 from chequing, due 2026-12-01: after the statement, and not seen.
+  const rent = () =>
+    series({
+      accountId: "chq",
+      merchant: "E-TRANSFER M PATEL",
+      kind: "bill",
+      amount: 195000,
+      lastDate: "2026-11-01",
+      nextDate: "2026-12-01",
+    });
+
+  test("a bill due after the balance date and not seen is still owed, at today", () => {
+    //   spendable now = chequing 2,000.00 as of November 27 - card owing 800.00 = 1,200.00
+    //   rent, due December 1, is not in that balance: 1,200.00 - 1,950.00   =  -750.00
+    const result = project([pay(), rent()], [statement, card]);
+    expect(result.committed.map((c) => [c.label, c.date, c.amount, c.overdue])).toEqual([
+      ["E-Transfer M Patel", TODAY, -195000, true],
+    ]);
+    expect(result.spare).toBe(-75000);
+    expect(headlineFor(result)).toMatchObject({ state: "short", shortBy: 75000 });
+    expect(shortfallAlert(result)).toMatchObject({ dedupeKey: "shortfall|2026-12-11" });
+  });
+
+  test("with a balance from today, the same rent eight days late was missed, as before", () => {
+    const fresh = { ...statement, balanceAsOf: TODAY };
+    const result = project([pay(), rent()], [fresh, card]);
+    expect(result.committed).toEqual([]);
+    expect(result.spare).toBe(120000);
+    expect(headlineFor(result).state).toBe("covered_until_payday");
+  });
+
+  test("a balance with no date is judged against today", () => {
+    const undated = { ...statement, balanceAsOf: null };
+    expect(project([pay(), rent()], [undated, card]).committed).toEqual([]);
+  });
+
+  test("each charge since the balance date is owed, however long ago it was due", () => {
+    // A $40 weekly charge last seen on the statement's last Monday, 2026-11-23: due
+    // November 30 and December 7, both after the balance date. Neither is in it.
+    const weekly = series({
+      accountId: "chq",
+      merchant: "GOODLIFE",
+      interval: "weekly",
+      amount: 4000,
+      lastDate: "2026-11-23",
+    });
+    const result = project([pay(), weekly], [statement, card]);
+    expect(result.committed.map((c) => [c.date, c.overdue])).toEqual([
+      [TODAY, true],
+      [TODAY, true],
+    ]);
+    expect(result.spare).toBe(120000 - 8000);
+  });
+
+  test("a charge due within its tolerance before the balance date may post after it", () => {
+    // Due 2026-11-25, two days before the balance date; monthly tolerance is four days.
+    const late = series({ accountId: "chq", lastDate: "2026-10-25", nextDate: "2026-11-25" });
+    const result = project([pay(), late], [statement, card]);
+    expect(result.committed.map((c) => [c.date, c.overdue])).toEqual([[TODAY, true]]);
+  });
+
+  test("a charge due more than its tolerance before the balance date was missed", () => {
+    // Due 2026-11-20, seven days before the balance date: it would be in the statement.
+    const missed = series({ accountId: "chq", lastDate: "2026-10-20", nextDate: "2026-11-20" });
+    expect(project([pay(), missed], [statement, card]).committed).toEqual([]);
+  });
+
+  test("the card's own balance date decides for a charge on the card", () => {
+    // Netflix on the card was due 2026-11-30, nine days ago. The card's balance is today's.
+    const netflix = series({ lastDate: "2026-10-30", nextDate: "2026-11-30" });
+    expect(project([pay(), netflix], [statement, card]).committed).toEqual([]);
+    const oldCard = { ...card, balanceAsOf: "2026-11-27" };
+    expect(project([pay(), netflix], [statement, oldCard]).committed).toHaveLength(1);
+  });
+
+  test("a deposit due after the balance date and not seen is never counted", () => {
+    // $500 of freelance pay into chequing, last seen 2026-10-28, so due 2026-11-28: the
+    // day after the balance date, and eleven days ago. It may have come; Warren cannot
+    // see it, so it is not money spare. spare = 1,200.00, as with no deposit at all.
+    const freelance = pay({
+      merchant: "FREELANCE CLIENT",
+      interval: "monthly",
+      amount: 50000,
+      lastDate: "2026-10-28",
+      nextDate: "2026-11-28",
+    });
+    const result = project([pay(), freelance], [statement, card]);
+    expect(result.expectedIncome).toEqual([]);
+    expect(result.unpostedIncome).toEqual([]);
+    expect(result.spare).toBe(120000);
+    // The pay that sets the horizon is still the next one to come.
+    expect(result).toMatchObject({ horizon: "2026-12-11", horizonReason: "payday" });
+  });
+});
+
 describe("the horizon", () => {
   test("with no known income it is the first day of next month", () => {
     const rent = series({ accountId: "chq", kind: "bill", amount: 195000, lastDate: "2026-12-01" });
