@@ -455,6 +455,17 @@ describe("shortfall", () => {
       expect(shortfallAlert(result)).not.toBeNull();
     });
 
+    test("a shortfall keeps one alert from the day before payday through a late pay", () => {
+      // Rent the day before a payday that is then two days late.
+      const payday = { lastDate: "2026-11-25", nextDate: "2026-12-09" };
+      const rentBefore = { ...rentToday, lastDate: "2026-11-08", nextDate: "2026-12-08" };
+      const keys = ["2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11"].map((today) => {
+        const result = project([pay(payday), rentBefore], [held], today);
+        return shortfallAlert(result)?.dedupeKey;
+      });
+      expect(keys).toEqual(Array(4).fill("shortfall|2026-12-09"));
+    });
+
     test("the look-ahead line still shows the expected deposit arriving first", () => {
       const result = project(
         [pay({ lastDate: "2026-11-25", nextDate: "2026-12-09" }), rentToday],

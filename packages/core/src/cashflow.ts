@@ -68,6 +68,12 @@ export interface CashFlowProjection {
   readonly horizon: IsoDate;
   readonly horizonReason: HorizonReason;
   readonly incomeSeriesId: string | null;
+  /**
+   * The day the main pay was expected, when it was due today or earlier and has not
+   * posted. The horizon moves to tomorrow every day the pay is late; this date does not,
+   * so it names the pay period that is still running.
+   */
+  readonly payDueOn: IsoDate | null;
   /** Charges, bills and savings expected before the horizon. */
   readonly committed: readonly ProjectedItem[];
   readonly committedTotal: number;
@@ -281,6 +287,7 @@ export function projectCashFlow(input: CashFlowInput): CashFlowProjection {
   let horizon = startOfNextMonth(today);
   let horizonReason: HorizonReason = "month_end";
   let incomeSeriesId: string | null = null;
+  let payDueOn: IsoDate | null = null;
   const perMonth = (s: RecurringSeries) => toDisplay(monthlyAmount(s), s.currency);
   const mainIncome = income
     .filter((s) => REGULAR_PAY_INTERVALS.includes(s.interval))
@@ -295,6 +302,7 @@ export function projectCashFlow(input: CashFlowInput): CashFlowProjection {
       } else {
         horizon = addDays(today, 1);
         horizonReason = "payday_due";
+        payDueOn = next.expected;
       }
     }
   }
@@ -409,6 +417,7 @@ export function projectCashFlow(input: CashFlowInput): CashFlowProjection {
     horizon,
     horizonReason,
     incomeSeriesId,
+    payDueOn,
     committed,
     committedTotal,
     expectedIncome,
@@ -439,15 +448,17 @@ export const SHORTFALL_KEY_PREFIX = "shortfall|";
 
 /**
  * The alert to raise for a projection, if any. One alert per pay period: the key is the
- * horizon, so the same shortfall is not announced again on every sync. When this
- * returns null, any open shortfall alert should be marked resolved.
+ * horizon, so the same shortfall is not announced again on every sync. While the pay is
+ * late the horizon is tomorrow, a new date each day, so the key is the day the pay was
+ * due instead: the same date the horizon held before payday. When this returns null, any
+ * open shortfall alert should be marked resolved.
  */
 export function shortfallAlert(projection: CashFlowProjection): AlertDraft | null {
   if (!projection.shortfall) return null;
   return {
     type: "shortfall",
     seriesRef: null,
-    dedupeKey: `${SHORTFALL_KEY_PREFIX}${projection.horizon}`,
+    dedupeKey: `${SHORTFALL_KEY_PREFIX}${projection.payDueOn ?? projection.horizon}`,
     message:
       projection.horizonReason === "month_end"
         ? "Your known charges before the end of the month come to more than you have available."

@@ -18,11 +18,18 @@ export interface SendWarningsResult {
 
 /**
  * Names one email: the same user and the same warnings always give the same key, so a
- * resend of it is dropped by the mail service. Hashed, so no id leaves the server.
+ * resend of it is dropped by the mail service. A warning that is resolved and then
+ * comes back keeps its id but gets a new raised time, so it is a new email; on the id
+ * alone the mail service would drop it as a resend for a day. Hashed, so no id leaves
+ * the server.
  */
-export function warningsIdempotencyKey(userId: string, alertIds: readonly string[]): string {
+export function warningsIdempotencyKey(
+  userId: string,
+  warnings: readonly { readonly id: string; readonly createdAt: Date }[],
+): string {
+  const parts = warnings.map((w) => `${w.id}@${w.createdAt.toISOString()}`).sort();
   const digest = createHash("sha256")
-    .update(`${userId}\n${[...alertIds].sort().join(",")}`)
+    .update(`${userId}\n${parts.join(",")}`)
     .digest("hex");
   return `warnings-${digest}`;
 }
@@ -55,7 +62,7 @@ export async function sendWarnings(deps: {
     try {
       await deps.mailer.send({
         ...warningsMessage(user, user.warnings, deps.appUrl),
-        idempotencyKey: warningsIdempotencyKey(user.userId, ids),
+        idempotencyKey: warningsIdempotencyKey(user.userId, user.warnings),
       });
     } catch (error) {
       // The name only: a transport's message can quote the address or the message.

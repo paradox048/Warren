@@ -109,6 +109,8 @@ describe("pendingWarnings", () => {
       const alice = await confirmedUser(tx, "alice");
       await insertAlerts(tx, alice, [shortfall("2026-12-15")]);
       const id = await alertId(tx, alice, "shortfall|2026-12-15");
+      const first = new Date(Date.now() - HOUR);
+      await tx.update(alerts).set({ createdAt: first }).where(eq(alerts.userId, alice));
       await markWarningsEmailed(tx, alice, [id], new Date());
       expect(await pendingFor(tx, [alice])).toEqual([]);
 
@@ -120,6 +122,8 @@ describe("pendingWarnings", () => {
       await insertAlerts(tx, alice, [shortfall("2026-12-15")]);
       const pending = await pendingFor(tx, [alice]);
       expect(pending[0]?.warnings.map((w) => w.id)).toEqual([id]);
+      // A new raised time, which makes it a new email (warningsIdempotencyKey).
+      expect(pending[0]?.warnings[0]?.createdAt.getTime()).toBeGreaterThan(first.getTime());
     }));
 
   test("asking for no types finds nothing", () =>

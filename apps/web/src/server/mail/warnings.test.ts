@@ -163,11 +163,22 @@ describe("sendWarnings", () => {
 });
 
 describe("warningsIdempotencyKey", () => {
+  const at = new Date("2026-12-09T13:00:00Z");
+  const later = new Date("2026-12-09T20:00:00Z");
+  const w = (id: string, createdAt = at) => ({ id, createdAt });
+
   test("is the same for the same user and warnings in any order, and different otherwise", () => {
-    const key = warningsIdempotencyKey("user-1", ["a", "b"]);
-    expect(warningsIdempotencyKey("user-1", ["b", "a"])).toBe(key);
-    expect(warningsIdempotencyKey("user-1", ["a", "b", "c"])).not.toBe(key);
-    expect(warningsIdempotencyKey("user-2", ["a", "b"])).not.toBe(key);
+    const key = warningsIdempotencyKey("user-1", [w("a"), w("b")]);
+    expect(warningsIdempotencyKey("user-1", [w("b"), w("a")])).toBe(key);
+    expect(warningsIdempotencyKey("user-1", [w("a"), w("b"), w("c")])).not.toBe(key);
+    expect(warningsIdempotencyKey("user-2", [w("a"), w("b")])).not.toBe(key);
     expect(key).not.toContain("user-1");
+  });
+
+  test("a warning that comes back after it was resolved is a new email", () => {
+    // Re-raising keeps the alert's id and sets a new raised time.
+    expect(warningsIdempotencyKey("user-1", [w("a", later)])).not.toBe(
+      warningsIdempotencyKey("user-1", [w("a")]),
+    );
   });
 });
