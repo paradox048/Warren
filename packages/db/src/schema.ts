@@ -408,6 +408,21 @@ export const setAsides = pgTable(
   (t) => [index("set_asides_user_idx").on(t.userId)],
 );
 
+/**
+ * How far each person has got: one row per step in `FUNNEL_STEPS`, written the first time
+ * it is reached and never changed. Counted, without names or addresses, by `pnpm funnel`.
+ * Deleting the user deletes their rows, so the funnel counts only people still here.
+ */
+export const funnelSteps = pgTable(
+  "funnel_steps",
+  {
+    userId: userId(),
+    step: text("step").notNull(),
+    reachedAt: timestamp("reached_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.step] })],
+);
+
 /** One row per user: small facts about how they use Warren. */
 export const userState = pgTable("user_state", {
   userId: text("user_id")

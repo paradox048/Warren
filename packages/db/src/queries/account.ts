@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, isNotNull } from "drizzle-orm";
 import type { Executor } from "../client";
+import { listFunnelSteps } from "./funnel";
 import { getEmailWarnings } from "./warnings";
 import {
   accounts,
@@ -92,8 +93,9 @@ export async function listSecurityEvents(
 // --- Export --------------------------------------------------------------------------
 
 /**
- * Everything the user has told Warren or that Warren fetched for them, as stored. Leaves
- * out what only Warren needs: encrypted provider tokens, sync cursors and sign-in data.
+ * Everything the user has told Warren or that Warren fetched for them, as stored, and
+ * when they first reached each step of getting started. Leaves out what only Warren
+ * needs: encrypted provider tokens, sync cursors and sign-in data.
  */
 export async function exportUserData(db: Executor, userId: string) {
   const [user] = await db
@@ -189,6 +191,7 @@ export async function exportUserData(db: Executor, userId: string) {
     recurringSeries: seriesRows,
     holdings: holdingRows,
     setAsides: setAsideRows,
+    funnelSteps: await listFunnelSteps(db, userId),
   };
 }
 

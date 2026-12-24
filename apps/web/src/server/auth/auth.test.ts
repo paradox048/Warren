@@ -4,6 +4,7 @@ import {
   encryptToken,
   findUserIdByEmail,
   listConnections,
+  listFunnelSteps,
   listSecurityEvents,
   schema,
   saveProviderUser,
@@ -275,6 +276,26 @@ describe("sign-up", () => {
       const signIn = await browser.call("POST", "/sign-in/email", { email, password: PASSWORD });
       expect(signIn.status).toBe(200);
       expect(await browser.userId()).toBe(userId);
+    }),
+  );
+
+  test(
+    "counts a sign-up and its confirmation in the funnel, and not a user made by a script",
+    world(async ({ auth, mail, db, invite }) => {
+      const email = unique("counted");
+      const browser = new Browser(auth);
+      await browser.call("POST", "/sign-up/email", { email, password: PASSWORD, name: "Counted" });
+      const userId = await findUserIdByEmail(db, email);
+      if (!userId) throw new Error("not created");
+      const steps = async () => (await listFunnelSteps(db, userId)).map((s) => s.step).sort();
+      expect(await steps()).toEqual(["signed_up"]);
+
+      const link = mail.sent.find((m) => m.to === email && /Confirm/.test(m.subject));
+      expect((await browser.call("GET", `/verify-email?token=${tokenIn(link)}`)).status).toBe(200);
+      expect(await steps()).toEqual(["email_confirmed", "signed_up"]);
+
+      const invited = await invite(unique("invited"));
+      expect(await listFunnelSteps(db, invited)).toEqual([]);
     }),
   );
 

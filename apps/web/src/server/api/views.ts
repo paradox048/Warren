@@ -10,6 +10,7 @@ import {
   needsReview,
   outlookFor,
   projectCashFlow,
+  stepsReachedOnHome,
   usualPace,
   yearlyAmount,
   type CashFlowProjection,
@@ -32,6 +33,7 @@ import {
   listSeries,
   type Executor,
 } from "@warren/db";
+import { countFunnelSteps } from "../funnel";
 
 export const DISPLAY_CURRENCY = "CAD";
 
@@ -118,12 +120,23 @@ function unlessRateMissing<T>(work: () => T, otherwise: T): T {
   }
 }
 
+/**
+ * Home: the headline, the sum behind it, the spending accounts and the usual pace. Also
+ * counts how far the user has got, from what Home is about to tell them.
+ */
 export async function cashFlowResponse(
   db: Executor,
   userId: string,
   today: IsoDate,
 ): Promise<CashFlowResponse> {
   const { accounts, rates, transactions, projection } = await loadProjection(db, userId, today);
+  const view = projectionView(projection);
+  // One insert that does nothing once the steps are held, and never fails the answer.
+  await countFunnelSteps(
+    db,
+    userId,
+    stepsReachedOnHome(view.headline.state, projection.historyDays),
+  );
   const pace = unlessRateMissing(
     () =>
       usualPace({
@@ -137,7 +150,7 @@ export async function cashFlowResponse(
     null,
   );
   return {
-    projection: projectionView(projection),
+    projection: view,
     accounts: accounts
       .filter((a) => a.isSpending)
       .map((a) => ({

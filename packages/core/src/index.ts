@@ -1,6 +1,7 @@
 export * from "./api/index";
 export * from "./cashflow";
 export * from "./dates";
+export * from "./funnel";
 export * from "./fx";
 export * from "./merchants/known";
 export * from "./merchants/normalise";

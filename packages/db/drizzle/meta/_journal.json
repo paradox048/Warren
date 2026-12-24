@@ -43,6 +43,13 @@
       "when": 1797010323938,
       "tag": "0005_warning_emails",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798148765622,
+      "tag": "0006_funnel_steps",
+      "breakpoints": true
     }
   ]
 }

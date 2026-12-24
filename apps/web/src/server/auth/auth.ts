@@ -2,6 +2,7 @@ import { schema, type Db } from "@warren/db";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { twoFactor } from "better-auth/plugins/two-factor";
+import { countFunnelSteps } from "../funnel";
 import {
   passwordChangedMessage,
   resetPasswordMessage,
@@ -133,6 +134,8 @@ export function createAuth(settings: AuthSettings) {
         deliver(
           verifyEmailMessage(user, `${appUrl}/verify-email?token=${encodeURIComponent(token)}`),
         ),
+      afterEmailVerification: async (user) =>
+        countFunnelSteps(settings.db, user.id, "email_confirmed"),
     },
     session: {
       expiresIn: 60 * 60 * 24 * SESSION_DAYS,
@@ -157,6 +160,13 @@ export function createAuth(settings: AuthSettings) {
         create: {
           before: async (user) =>
             purpose.kind === "script" ? { data: { ...user, emailVerified: true } } : undefined,
+          // Only a sign-up counts. Users a script makes (the demo, browser tests,
+          // `user:create`) never reach the funnel's first step.
+          after: async (user) => {
+            if (purpose.kind === "app") {
+              await countFunnelSteps(settings.db, user.id, "signed_up", user.createdAt);
+            }
+          },
         },
         update: {
           // Better Auth changes this flag only when a first code confirms the app, and

@@ -6,6 +6,7 @@ import {
   insertNewTransactions,
   listAccounts,
   listAllTransactions,
+  listFunnelSteps,
   listSeries,
   recordSyncFailure,
   saveRates,
@@ -952,6 +953,44 @@ describe("cash flow, set aside, what-if and kept", () => {
         chargesCounted: 0,
         headline: { state: "covered_until_month_end" },
       });
+    }),
+  );
+
+  test(
+    "Home counts how far a newcomer has got: an account first, then history and an answer",
+    apiTest(async (t) => {
+      const steps = async (userId = t.alice) =>
+        (await listFunnelSteps(t.db, userId)).map((s) => s.step).sort();
+      const home = async () =>
+        (await t.call(cashFlowRoute.GET, "GET", "/cash-flow")).body.projection.headline.state;
+      expect(await home()).toBe("no_accounts");
+      expect(await steps()).toEqual([]);
+
+      const created = await t.call(accountsRoute.POST, "POST", "/accounts", {
+        json: { name: "Chequing", type: "chequing", currency: "CAD", balance: 124000 },
+      });
+      const id: string = created.body.account.id;
+      expect(await home()).toBe("needs_history");
+      expect(await steps()).toEqual(["first_account"]);
+
+      // Sixty days of statement, as in the test above.
+      const form = new FormData();
+      form.set(
+        "file",
+        new Blob(["2026-10-10,COFFEE,4.25,\n2026-12-08,BOOKS,30.00,\n"]),
+        "statement.csv",
+      );
+      expect(
+        (await t.call(importRoute.POST, "POST", `/accounts/${id}/import`, { params: { id }, form }))
+          .status,
+      ).toBe(200);
+      expect(await steps()).toEqual(["first_account"]);
+      expect(await home()).toBe("covered_until_month_end");
+      expect(await steps()).toEqual(["enough_history", "first_account", "first_answer"]);
+      const counted = await listFunnelSteps(t.db, t.alice);
+      expect(await home()).toBe("covered_until_month_end");
+      expect(await listFunnelSteps(t.db, t.alice)).toEqual(counted);
+      expect(await steps(t.mallory)).toEqual([]);
     }),
   );
 

@@ -10,6 +10,7 @@ import {
 import { and, asc, eq, isNotNull, isNull, min } from "drizzle-orm";
 import type { Executor } from "../client";
 import { accounts, historyRanges, transactions } from "../schema";
+import { recordFunnelStep } from "./funnel";
 import { toAccount } from "./rows";
 import { clearTransferPairs } from "./transactions";
 
@@ -51,28 +52,35 @@ export interface NewAccount {
   readonly isSpending?: boolean;
 }
 
+/**
+ * Every account is made here, typed in by hand or brought in by a connection, so this is
+ * also where the user's first account is recorded in the funnel.
+ */
 export async function createAccount(
   db: Executor,
   userId: string,
   input: NewAccount,
 ): Promise<AccountWithHistory> {
-  const [row] = await db
-    .insert(accounts)
-    .values({
-      userId,
-      connectionId: input.connectionId ?? null,
-      providerAccountId: input.providerAccountId ?? null,
-      name: input.name,
-      type: input.type,
-      registeredType: input.registeredType ?? "none",
-      currency: input.currency,
-      balance: input.balance ?? 0,
-      balanceAsOf: input.balanceAsOf ?? null,
-      historyThrough: input.historyThrough ?? null,
-      isSpending: input.isSpending ?? DEFAULT_SPENDING_TYPES.includes(input.type),
-    })
-    .returning();
-  return toAccount(row as NonNullable<typeof row>);
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .insert(accounts)
+      .values({
+        userId,
+        connectionId: input.connectionId ?? null,
+        providerAccountId: input.providerAccountId ?? null,
+        name: input.name,
+        type: input.type,
+        registeredType: input.registeredType ?? "none",
+        currency: input.currency,
+        balance: input.balance ?? 0,
+        balanceAsOf: input.balanceAsOf ?? null,
+        historyThrough: input.historyThrough ?? null,
+        isSpending: input.isSpending ?? DEFAULT_SPENDING_TYPES.includes(input.type),
+      })
+      .returning();
+    await recordFunnelStep(tx, userId, "first_account");
+    return toAccount(row as NonNullable<typeof row>);
+  });
 }
 
 /**

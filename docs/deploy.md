@@ -142,6 +142,43 @@ stored with each token and a re-encryption script.
 
 `AUTH_SECRET` can be changed at any time; everyone is signed out.
 
+## Measuring the funnel
+
+Warren counts how far people get, in its own database and nowhere else. Each person has
+at most one row per step in the `funnel_steps` table, written the first time they reach
+it:
+
+| Step | Recorded when |
+| --- | --- |
+| `signed_up` | An account is made on the sign-up page. Users made with `pnpm user:create`, the demo seed or the browser tests are not counted |
+| `email_confirmed` | The link in the confirmation email is opened |
+| `first_account` | The first account is added, typed in or brought in by a connection |
+| `enough_history` | Home's projection holds at least 60 days of history on the spending accounts |
+| `first_answer` | Home says covered or short, rather than asking for an account or for more history |
+
+A row holds the user id, the step and when it was reached. Deleting a user deletes their
+rows, and each person's own rows are in their data export. Migration 0006 filled in
+`signed_up`, `email_confirmed` and `first_account` for everyone already there, from the
+user and account rows; the other two are recorded the next time each person opens Home.
+
+To read it, run this from a checkout with `DATABASE_URL` set to the database (on the
+production machine, through a temporary port mapping or an SSH tunnel, as for
+`pnpm user:create`):
+
+```sh
+pnpm funnel               # people who signed up in each of the last 8 weeks
+pnpm funnel --weeks 12
+```
+
+For each sign-up week (ISO weeks, from Monday, UTC) it prints how many signed up, how
+many of them have reached each later step and what share that is, and the median time
+from signing up to the first answer. It prints no address, id or name, and changes
+nothing, the schema included. Addresses ending in `@warren.test` (the demo, browser tests
+and screenshots) are left out.
+
+For people who signed up before 0006, `first_answer` is dated at their first visit to
+Home after the upgrade, so those weeks' median time to an answer reads long.
+
 ## What this setup does not do
 
 - It does not obtain certificates or run the TLS proxy.

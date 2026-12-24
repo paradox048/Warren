@@ -82,6 +82,8 @@ describe("export", () => {
       expect(data.transactions).toHaveLength(1);
       expect(data.setAsides).toHaveLength(1);
       expect(data.preferences).toEqual({ emailWarnings: true });
+      // Adding the account was her first; Mallory's is not in it.
+      expect(data.funnelSteps.map((s) => s.step)).toEqual(["first_account"]);
       expect(JSON.stringify(data)).not.toContain("accessToken");
 
       await setEmailWarnings(tx, alice, false);

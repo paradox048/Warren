@@ -293,6 +293,7 @@ describe("deleting a user removes everything they own", () => {
         historyRanges,
         balanceSnapshots,
         providerUsers,
+        funnelSteps,
       } = await import("../schema");
       const { eq } = await import("drizzle-orm");
       await recordHistory(tx, w.alice, w.account.id, { from: "2026-11-01", through: "2026-11-30" });
@@ -307,6 +308,7 @@ describe("deleting a user removes everything they own", () => {
         balanceSnapshots,
         providerUsers,
         recurringSeries,
+        funnelSteps,
       ]) {
         expect(await tx.select().from(table).where(eq(table.userId, w.alice))).toEqual([]);
       }

@@ -7,7 +7,8 @@ const rows = z.array(z.record(z.string(), z.unknown()));
 
 /**
  * Everything the signed-in user has in Warren, as one JSON document: their preferences,
- * accounts, transactions, recurring series, holdings and set-asides. Money is in cents.
+ * accounts, transactions, recurring series, holdings and set-asides, and when they first
+ * reached each step of getting started. Money is in cents.
  */
 export const GET = defineRoute({
   output: z.object({
@@ -20,6 +21,7 @@ export const GET = defineRoute({
     recurringSeries: rows,
     holdings: rows,
     setAsides: rows,
+    funnelSteps: z.array(z.object({ step: z.string(), reachedAt: z.date() })),
   }),
   handle: async ({ db, userId, server }) => ({
     format: "warren-export-1" as const,

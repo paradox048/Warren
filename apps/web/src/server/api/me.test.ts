@@ -21,6 +21,10 @@ describe("download my data", () => {
         expect(Array.isArray(mine.body.holdings)).toBe(true);
         expect(Array.isArray(mine.body.setAsides)).toBe(true);
         expect(mine.body.preferences).toEqual({ emailWarnings: true });
+        // The demo household's accounts made Alice's first account.
+        expect(mine.body.funnelSteps.map((s: { step: string }) => s.step)).toEqual([
+          "first_account",
+        ]);
         expect(JSON.stringify(mine.body)).not.toMatch(/accessToken|token_enc|password/i);
 
         t.signInAs(t.mallory);
@@ -28,6 +32,7 @@ describe("download my data", () => {
         expect(theirs.body.user.email).toMatch(/^mallory-/);
         expect(theirs.body.accounts).toEqual([]);
         expect(theirs.body.transactions).toEqual([]);
+        expect(theirs.body.funnelSteps).toEqual([]);
 
         t.signInAs(null);
         expect((await t.call(exportRoute.GET, "GET", "/me/export")).status).toBe(401);
