@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { projectCashFlow } from "../cashflow";
+import { addDays } from "../dates";
 import { keptByPeriod, usualPace } from "../periods";
 import { netWorthBreakdown } from "../networth";
 import { detectRecurring } from "../recurring/detect";
@@ -61,7 +62,7 @@ describe("the demo household, end to end", () => {
       "GOODLIFE FITNESS | subscription | biweekly | 3299 | high",
       "INTACT INSURANCE | bill | monthly | 14233 | high",
       "NETFLIX | subscription | monthly | 1899 | high",
-      "NORTHWIND ANALYTICS INC | income | biweekly | 248015 | high",
+      "NORTHWIND ANALYTICS INC | income | biweekly | 288015 | high",
       "OPENAI | subscription | monthly | 2730 | high",
       "ROGERS | bill | monthly | 8500 | high",
       "SPOTIFY | subscription | monthly | 1199 | high",
@@ -154,29 +155,41 @@ describe("the demo household's left-to-spend figure", () => {
   });
 });
 
-describe("the demo household's pay periods", () => {
-  const { data, pairs } = analyse(TODAY);
+/**
+ * What the Kept card is computed from on `today`: the demo with transfers paired and
+ * series found and stored, as the server holds it after an import.
+ */
+function payPeriodsOn(today: string) {
+  const { data, pairs } = analyse(today);
   const pairOf = new Map<string, string>();
   pairs.forEach((p, i) => {
     pairOf.set(p.outflowId, `pair${i}`);
     pairOf.set(p.inflowId, `pair${i}`);
   });
   const paired = data.transactions.map((t) => ({ ...t, transferPairId: pairOf.get(t.id) ?? null }));
-  const detected = detectRecurring({ transactions: paired, accounts: data.accounts, today: TODAY });
-  const created = reconcile({ detected, existing: [], today: TODAY }).creates;
+  const detected = detectRecurring({ transactions: paired, accounts: data.accounts, today });
+  const created = reconcile({ detected, existing: [], today }).creates;
   const seriesOf = new Map<string, string>();
   created.forEach((c, i) => c.transactionIds.forEach((id) => seriesOf.set(id, `s${i + 1}`)));
   const transactions = paired.map((t) => ({ ...t, seriesId: seriesOf.get(t.id) ?? null }));
   const series = created.map((c, i) => ({ ...c.series, id: `s${i + 1}` }));
   const rates = [{ date: "2025-01-01", from: "USD", to: "CAD", rate: 1.4 }];
-  const projection = projectCashFlow({ accounts: data.accounts, series, rates, today: TODAY });
-  const periodInput = {
+  const projection = projectCashFlow({ accounts: data.accounts, series, rates, today });
+  return {
+    data,
     transactions,
-    accounts: data.accounts,
-    rates,
-    incomeSeriesId: projection.incomeSeriesId,
-    today: TODAY,
+    periodInput: {
+      transactions,
+      accounts: data.accounts,
+      rates,
+      incomeSeriesId: projection.incomeSeriesId,
+      today,
+    },
   };
+}
+
+describe("the demo household's pay periods", () => {
+  const { data, transactions, periodInput } = payPeriodsOn(TODAY);
 
   test("six completed pay periods are reported, ending at the last pay", () => {
     const kept = keptByPeriod(periodInput);
@@ -216,4 +229,30 @@ describe("the demo household's pay periods", () => {
     expect(pace).toMatchObject({ periodStart: "2026-11-27", periodsCompared: 6 });
     expect(pace?.usual).toBeGreaterThan(0);
   });
+});
+
+describe("the demo household keeps money", () => {
+  test("in the pay period that has just ended, on every day of two years", () => {
+    // 2027 and 2028. In February 2027 a pay period can hold the 16th and March 1; from
+    // February 29, 2028 the demo's twelve months are a day longer, which moves the
+    // everyday spending against the bills fixed to dates of the month.
+    const short: string[] = [];
+    for (let day = 0; day < 731; day++) {
+      const today = addDays("2027-01-01", day);
+      const { periodInput } = payPeriodsOn(today);
+      const newest = keptByPeriod(periodInput).at(-1);
+      const latestPay = periodInput.transactions
+        .filter((t) => t.seriesId === periodInput.incomeSeriesId)
+        .map((t) => t.date)
+        .sort()
+        .at(-1);
+      // The Kept card offers to set aside only what the period ending at the latest pay kept.
+      if (newest === undefined || newest.end !== latestPay || newest.kept <= 0) {
+        short.push(
+          `${today}: ${newest ? `${newest.start} to ${newest.end} kept ${newest.kept}` : "none"}`,
+        );
+      }
+    }
+    expect(short).toEqual([]);
+  }, 120_000);
 });

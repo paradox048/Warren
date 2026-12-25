@@ -80,12 +80,14 @@ export function buildDemoData(today: IsoDate): DemoData {
 
   // --- Income: paid every second Friday -------------------------------------------
   // The most recent payday was 12 days ago, so the next one is two days from "today".
+  // It covers the pay period with the rent in it too, so every period keeps money and
+  // the browser journey can set aside what the last one kept, whatever day it runs.
   const lastPayday = addDays(today, -12);
   for (let i = 0; i < 27; i++) {
     add(
       A.chequing,
       addDays(lastPayday, -14 * i),
-      2480.15,
+      2880.15,
       "PAYROLL DEPOSIT NORTHWIND ANALYTICS INC",
     );
   }
@@ -114,7 +116,9 @@ export function buildDemoData(today: IsoDate): DemoData {
   }
 
   // --- Regular saving: chequing to the TFSA, arriving a day later -------------------
-  for (const date of monthly(16)) {
+  // On the 15th, at least fourteen days from any 1st, so the saving and the rent never
+  // fall in one pay period, not even in February.
+  for (const date of monthly(15)) {
     add(A.chequing, date, -600, "INTERNET TRANSFER 000000556677");
     add(A.tfsa, addDays(date, 1), 600, "CONTRIBUTION");
   }
