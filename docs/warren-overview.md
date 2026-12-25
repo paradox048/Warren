@@ -299,6 +299,7 @@ job runner, and a development machine is not always on.
 | `sync-connection` | Queued by the daily run, a webhook, Refresh now, or a new connection | Syncs one connection. The queue policy allows at most one waiting and one running job per connection. Three retries with backoff. The retries of one job count as one failure |
 | `sync-all` | 10:00 UTC daily, and on worker start | Queues every connection not synced in the last 24 hours |
 | `fetch-rates` | 22:30 UTC daily, and on worker start | Fetches USD/CAD rates published since the newest stored one. On a first run it goes back 400 days |
+| `analyse-all` | 10:30 UTC daily, and on worker start | Runs the analysis for every user with a day-to-day account, so a shortfall that comes due with the calendar is raised or cleared with no new data. Two analyses of one user wait for each other |
 
 On start the worker also applies database migrations.
 
@@ -470,7 +471,9 @@ wobble on a US-dollar subscription from alerting every month.
 **Reconciliation** matches each detected series to a stored one by account, merchant and
 direction, preferring the same interval and then the nearest amount. Identity survives a
 price or billing-day change, and user decisions stay on the stored row. A series becomes
-`ended` once two expected dates in a row have passed beyond tolerance. Alerts raised here:
+`ended` once two expected dates in a row have passed beyond tolerance within the days
+Warren holds the account's transactions for; the days after the last statement or sync
+show nothing either way. Alerts raised here:
 price increase, charge after cancel, possible duplicate, new series.
 
 Example: a streaming service charges $16.49 on 3 September, 3 October and 4 November.
@@ -495,7 +498,10 @@ Where: `projectCashFlow`, `headlineFor`, `outlookFor` in `packages/core/src/cash
    sets the horizon, however large.
 3. **Occurrences** of each counted series are its last date plus whole intervals. One that
    passed beyond tolerance was missed and is skipped. One that passed within tolerance is
-   overdue: still expected, placed at today.
+   overdue: still expected, placed at today. For a charge, passed is judged against the
+   date of its account's balance when that is before today: a charge expected after it is
+   not in the balance, so it stays overdue however long ago it was due. Deposits are
+   judged against today, so one Warren has not seen is never counted.
 4. **Spoken for** is every charge, bill and saving placed on or after today and before the
    horizon. A charge due on the horizon day itself is excluded: it is paid from the new pay.
 5. **The shortfall test** walks those items in date order from spendable now minus
