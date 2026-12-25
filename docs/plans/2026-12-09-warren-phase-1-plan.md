@@ -88,7 +88,8 @@ The commands that exist, from the `package.json` files:
 | `pnpm --filter @warren/web e2e` | The Playwright journey |
 | `pnpm --filter @warren/web try:plaid`, `try:plaid-sync`, `try:snaptrade` | Trial scripts against Plaid's sandbox and the live SnapTrade service |
 
-There is no `pnpm db:migrate`, `pnpm demo` or `pnpm test:integration`, and no
+`pnpm demo` starts the database, seeds the demo household and runs the app. There is
+no `pnpm db:migrate` or `pnpm test:integration`, and no
 `seed.ts`. Where a milestone below names one of them, a note gives the real
 command.
 
@@ -455,7 +456,9 @@ its value appears in net worth.
 Budgets, goals, editable categories, price-creep tracking, contribution-room
 tracking, investment performance, email and push alerts, partner sharing,
 billing, public sign-up, deployment and the mobile app. These belong to
-Phases 2 and 3 and get their own specs.
+Phases 2 and 3 and get their own specs. Since then email warnings, public sign-up with
+confirmed addresses and a Docker deployment were built anyway; see "Paid-product
+roadmap" below.
 
 ---
 
@@ -469,8 +472,8 @@ milestones above.
 |---|---|
 | M0 | README opens with what Warren is, the problem it solves and a link to the engineering design. CI status badge. |
 | M4 | The synthetic twelve-month user becomes a named demo dataset, with realistic Canadian merchants and no real data. |
-| M7 | Demo mode: `pnpm demo` starts the app signed in as the demo user with no provider keys needed, so a reviewer can run it in one command. As built: `pnpm demo:seed` creates the demo household, then `pnpm dev`; the reviewer signs in with `DEMO_EMAIL` and `DEMO_PASSWORD` from `.env`. There is no `pnpm demo` |
-| M7 | Screenshots of the home screen, a recurring series and net worth, taken from demo data, added to the README. Not done: the README has no screenshots yet |
+| M7 | Demo mode: `pnpm demo` starts the app signed in as the demo user with no provider keys needed, so a reviewer can run it in one command. As built: `pnpm demo:seed` creates the demo household, then `pnpm dev`; the reviewer signs in with `DEMO_EMAIL` and `DEMO_PASSWORD` from `.env`. `pnpm demo` now does all of it in one command |
+| M7 | Screenshots of the home screen, a recurring series and net worth, taken from demo data, added to the README. Done: the README shows Home, Accounts, Recurring and Settings from demo data |
 | M10 | README sections on architecture (the diagram from the design doc), the detection approach, testing, and what was learned from real data. |
 | After M10 | Optional hosted demo running on demo data only, with no bank connections enabled. |
 
@@ -559,3 +562,32 @@ Order of work from here: M3b and M4b, then M5, M6, M7 as before.
 
 What is left needs the founder: a tunnel address for webhooks, and the real CIBC and
 Questrade connections. The keys now exist and the sandbox comparison has been run.
+
+## Status on 2026-12-24
+
+Milestones M0 to M7 are done, M8 and M9 are done as far as sandbox and live sign-up
+go, and M10 steps 1 to 3 still need real accounts. Since 2026-12-10: full accounts and
+security, a Docker deployment, the redesigned sign-in and Settings, `pnpm demo`,
+README screenshots, warning emails, the newcomer headline, funnel counting, and the
+audit fixes on branch `m16-funnel`. Tests: 923.
+
+## Paid-product roadmap
+
+Agreed on 2026-12-11, in this order. The growth playbook the owner follows runs beside
+it: phase 1 is an interface a newcomer understands without help, phases 2 and 3
+(influencers, paid ads) are the owner's, phase 4 is a funnel audit and phase 5 tests
+prices before onboarding changes.
+
+| # | Item | State on 2026-12-24 |
+|---|---|---|
+| 1 | Email warnings before money goes wrong | Done (4a92100, fixed in 2201e75) |
+| 2 | Show how right Warren was last pay period | Not started. Past forecasts are not stored yet, so every day without it is history lost |
+| 3 | TFSA, RRSP and FHSA contribution room, with over-contribution warnings | Not started |
+| 4 | A first answer within five minutes for a newcomer | Partly: the newcomer headline (3a620f9). The funnel now measures the time to a first answer |
+| 5 | Billing: a free plan on statement imports, a paid plan with live connections, a 30-day trial with no card | Not started. Prices must be changeable without a deploy, for playbook phase 5 |
+| 6 | iPhone app | Not started. Needs bearer-token sign-in first |
+| - | Funnel measurement for playbook phase 4 | Done (ebc4eed): five steps, `pnpm funnel`. Trial and paid steps follow billing |
+
+Before anyone pays: a privacy policy and terms, a support address, a PIPEDA review,
+Canadian hosting, scheduled off-machine backups with one restore tested, error
+alerts, and Plaid production approval.

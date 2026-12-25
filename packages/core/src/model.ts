@@ -201,8 +201,8 @@ export type AlertType = z.infer<typeof alertTypeSchema>;
 
 /**
  * Which alerts are emailed as soon as they are raised: the ones that can still be acted
- * on before money is lost. The others wait for a weekly summary. A new alert type does
- * not compile until it is decided here.
+ * on before money is lost. The others are shown in Warren only; a weekly summary of them
+ * is planned and not built. A new alert type does not compile until it is decided here.
  */
 export const EMAILED_AT_ONCE = {
   shortfall: true,

@@ -131,7 +131,7 @@ number is still shown one line down.
 
 | Screen | Path | What it does |
 |---|---|---|
-| Sign-in | `/sign-in` | Email and password. There is no sign-up page |
+| Sign-in | `/sign-in` | Email and password, and a two-step code when it is on. New accounts come from `/sign-up`, and the address must be confirmed before the first sign-in |
 | Recurring | `/recurring` | Headline total with a per month or per year switch; subscriptions with yearly-cost bars; bills and saving; money coming in; not counted yet; stopped and hidden |
 | Regular charge | `/recurring/[id]` | Every time it was charged, price changes, rename, change of kind, "I cancelled this", "this does not repeat", each with undo |
 | Transactions | `/transactions` | Search, filter by account, grouped by day, "show older" paging, markers for transfers and regular charges |
@@ -307,7 +307,7 @@ On start the worker also applies database migrations.
 
 - Better Auth with email and password. Passwords are hashed by the library; the minimum
   length is 12. Sessions live in the database, last 30 days and are refreshed daily.
-- Network sign-up is off. Users are created with `pnpm user:create`.
+- Anyone who can reach the address can make an account at `/sign-up` unless `ALLOW_SIGN_UP=false`. The production Compose file keeps it off until the operator turns it on. The address must be confirmed before the first sign-in. `pnpm user:create` still makes accounts by script.
 - The browser shell (`apps/web/src/components/app-shell.tsx`) asks the server who is signed
   in and sends a signed-out visitor to `/sign-in`. That is a convenience. The real barrier
   is the API: every route returns 401 without a session.
@@ -824,7 +824,7 @@ per-address rate limit on the webhook routes.
 | API routes | Happy path, validation and wrong-user tests; a walk of every route file | `apps/web/src/server/api/routes.test.ts`, `connect.test.ts` |
 | Browser journey | Playwright against a real server and database | `apps/web/e2e/journey.spec.ts` |
 
-Counts at the latest commit: 779 tests (core 381, providers 132, db 76, web 190).
+Counts at the latest commit: 923 tests (core 408, providers 132, db 94, web 289).
 
 Tests force both adapters off, so they never call a real institution whatever is in `.env`.
 
@@ -899,7 +899,7 @@ ones most worth being able to explain.
 | Area | State |
 |---|---|
 | Core logic: money, dates, rates, merchants, transfers, recurring detection, reconciliation, projection, headline, outlook, kept, usual pace, net worth | Built and unit-tested against hand-worked examples |
-| Database: schema, four migrations, token encryption, query layer with isolation tests | Built |
+| Database: schema, seven migrations, token encryption, query layer with isolation tests | Built |
 | Sync engine, analysis, worker, exchange-rate job | Built and tested against a fake provider. The sync engine has also run against Plaid's sandbox (see below) |
 | Statement import (CIBC CSV, OFX, QFX) | Built and tested on synthetic files |
 | Sign-in and the API | Built. 25 session-protected routes and 2 webhook routes |
@@ -907,9 +907,13 @@ ones most worth being able to explain.
 | Plaid adapter, connect flow, update mode, webhook verification | Written, unit-tested, and run against Plaid's sandbox, both on its own and through the whole pipeline (see below) |
 | SnapTrade adapter, portal flow, return page, webhook verification | Written and unit-tested, on SnapTrade's current API. Partly run against the live service (see below) |
 | Demo household | A synthetic twelve-month Canadian household, generated from a fixed seed relative to today. Every name and figure is made up |
+| Accounts | Sign-up with a confirmed address, password reset, two-step sign-in, Settings, a security log, data export and account deletion |
+| Warning emails | A shortfall, a connection that needs signing in again, a charge after cancelling and a possible duplicate are emailed within five minutes, once per warning. Off with one switch in Settings |
+| Daily analysis | Every morning the analysis runs for every user with a day-to-day account, so a shortfall that comes due with the calendar is raised with no new data |
+| Funnel counting | The first time each person signs up, confirms, adds an account, has enough history and gets a real answer, in Warren's own database. `pnpm funnel` prints the weekly report |
 | Phone app | Not started. The folder is reserved |
 
-Tests: 779 (core 381, providers 132, db 76, web 190).
+Tests: 923 tests (core 408, providers 132, db 94, web 289).
 
 ### 12.2 What has met a real service, exactly
 
@@ -929,13 +933,14 @@ Tests: 779 (core 381, providers 132, db 76, web 190).
 
 The spec's definition of done has six points. Points 1 to 5 need the founder's real CIBC
 and Questrade connections and are not met. Point 6 (the suites pass) holds at the latest
-commit: 779 tests.
+commit: 923 tests.
 
 ### 12.4 Git state
 
-- `main` is pushed to GitHub at "Bring the docs back in line with the code".
-- Branch `m12-iterate` holds the round after that (refunds are not pay, habits are
-  proposed, a retired provider address is not retried). It is not merged or pushed.
+- `main` is pushed to GitHub at "A newcomer is told only what Warren knows" (3a620f9).
+- Branch `m16-funnel` holds the audit round of 2026-12-24: CI fixes, warning email
+  fixes, funnel counting, the stale-balance rule, daily analysis, two-monthly bills,
+  the day-to-day rule in the API and a demo that keeps money on every date.
 
 ### 12.5 Known limits
 

@@ -529,8 +529,9 @@ export function DataSection() {
   return (
     <Section label="Your data" title="Your data">
       <p className="m-0 max-w-[620px]">
-        Download your accounts, transactions, regular charges, holdings and set-asides as one JSON
-        file. Amounts are in cents.
+        Download everything Warren holds about you as one JSON file: your name and address,
+        settings, accounts, transactions, regular charges, holdings, set-asides and the steps you
+        have reached in Warren, such as your first account. Amounts are in cents.
       </p>
       <Status state={state} />
       <Button
