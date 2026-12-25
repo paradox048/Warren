@@ -192,10 +192,10 @@ and savings transfers are grouped separately and go through the same steps.
    locations and payment-processor prefixes from the description. Use the
    provider's merchant name when present.
 2. **Group** by normalised merchant and account.
-3. **Find the interval.** Supported: weekly, every two weeks, monthly,
-   quarterly, yearly. A group qualifies with at least three charges (two for
-   quarterly and yearly) whose gaps fit one interval within a tolerance (for
-   monthly, plus or minus four days).
+3. **Find the interval.** Supported: weekly, every two weeks, monthly, every
+   two months, quarterly, yearly. A group qualifies with at least three charges
+   (two for quarterly and yearly) whose gaps fit one interval within a
+   tolerance (for monthly, plus or minus four days).
 4. **Check the amount.** Equal amounts, or amounts within 15% of each other,
    count as one series. A change in amount on an otherwise regular series is
    recorded as a price change, not a new series.
@@ -531,9 +531,13 @@ Disconnecting resolves that connection's open sign-in and failing alerts.
   account is a bill.
 
 **Intervals and tolerances.** Weekly ±1 day, two-weekly ±2, monthly ±4,
-quarterly ±7, yearly ±10. One skipped occurrence is allowed within a series.
-Minimum charges: three for weekly, two-weekly and monthly; two for quarterly
-and yearly.
+two-monthly ±5, quarterly ±7, yearly ±10. One skipped occurrence is allowed
+within a series. Minimum charges: three for weekly, two-weekly, monthly and
+two-monthly; two for quarterly and yearly. Income needs two deposits, except
+two-monthly income, which needs three: two dates two months apart are also a
+monthly series that skipped one, and the fit with no skip would win.
+Two-monthly was added for utilities such as BC Hydro and Hydro-Québec, which
+commonly bill every two months.
 
 **Amounts.**
 - If the dates of a merchant group fit one interval, it is one series. Its

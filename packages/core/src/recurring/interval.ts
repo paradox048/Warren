@@ -5,15 +5,21 @@ export const TOLERANCE_DAYS: Readonly<Record<Interval, number>> = {
   weekly: 1,
   biweekly: 2,
   monthly: 4,
+  bimonthly: 5,
   quarterly: 7,
   yearly: 10,
 };
 
-/** Fewest charges that establish a series without help from the known-merchant list. */
+/**
+ * Fewest charges that establish a series without help from the known-merchant list.
+ * Two-monthly needs three: two charges two months apart are also a monthly series that
+ * skipped a month, and a fit with no skip would win.
+ */
 export const MIN_CHARGES: Readonly<Record<Interval, number>> = {
   weekly: 3,
   biweekly: 3,
   monthly: 3,
+  bimonthly: 3,
   quarterly: 2,
   yearly: 2,
 };

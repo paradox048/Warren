@@ -36,7 +36,14 @@ export type RegisteredType = z.infer<typeof registeredTypeSchema>;
 export const sourceSchema = z.enum(["plaid", "snaptrade", "import", "manual"]);
 export type Source = z.infer<typeof sourceSchema>;
 
-export const intervalSchema = z.enum(["weekly", "biweekly", "monthly", "quarterly", "yearly"]);
+export const intervalSchema = z.enum([
+  "weekly",
+  "biweekly",
+  "monthly",
+  "bimonthly",
+  "quarterly",
+  "yearly",
+]);
 
 export const connectionStatusSchema = z.enum([
   "healthy",

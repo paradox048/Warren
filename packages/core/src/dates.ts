@@ -4,12 +4,13 @@
  */
 export type IsoDate = string;
 
-export type Interval = "weekly" | "biweekly" | "monthly" | "quarterly" | "yearly";
+export type Interval = "weekly" | "biweekly" | "monthly" | "bimonthly" | "quarterly" | "yearly";
 
 export const INTERVALS: readonly Interval[] = [
   "weekly",
   "biweekly",
   "monthly",
+  "bimonthly",
   "quarterly",
   "yearly",
 ];
@@ -72,6 +73,8 @@ export function addInterval(date: IsoDate, interval: Interval, count = 1): IsoDa
       return addDays(date, 14 * count);
     case "monthly":
       return addMonths(date, count);
+    case "bimonthly":
+      return addMonths(date, 2 * count);
     case "quarterly":
       return addMonths(date, 3 * count);
     case "yearly":
@@ -84,6 +87,7 @@ export const INTERVAL_DAYS: Readonly<Record<Interval, number>> = {
   weekly: 7,
   biweekly: 14,
   monthly: 30.44,
+  bimonthly: 60.88,
   quarterly: 91.31,
   yearly: 365.25,
 };
@@ -93,6 +97,7 @@ export const INTERVALS_PER_YEAR: Readonly<Record<Interval, number>> = {
   weekly: 52,
   biweekly: 26,
   monthly: 12,
+  bimonthly: 6,
   quarterly: 4,
   yearly: 1,
 };

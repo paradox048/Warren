@@ -540,9 +540,9 @@ month is committed in the same way a bill is.
 1. **Normalise the merchant.** Strip reference numbers, store numbers,
    locations and processor prefixes. Prefer the provider's merchant name.
 2. **Group** by merchant and account.
-3. **Fit an interval**: weekly, two-weekly, monthly, quarterly or yearly. At
-   least three charges are needed (two for quarterly and yearly), with gaps
-   inside a tolerance (monthly: plus or minus four days).
+3. **Fit an interval**: weekly, two-weekly, monthly, two-monthly, quarterly or
+   yearly. At least three charges are needed (two for quarterly and yearly),
+   with gaps inside a tolerance (monthly: plus or minus four days).
 4. **Check amounts.** Amounts within 15% count as one series; a shift in an
    otherwise regular series is recorded as a price change.
 5. **Score confidence.** Regular and stable is high. Irregular, variable, or
@@ -1034,6 +1034,7 @@ Phase 3 decision, but the cost structure is fixed by this design.
 | 97 | A charge expected after the date of the balance it comes out of, and not seen, is owed however long ago it was due; a deposit is still judged against today. Home adds no wording: its sum already dates every balance older than yesterday, and each owed charge reads "expected by now" | A statement-dated balance can be weeks old. Judged against today, a bill due between the statement and today was skipped as missed, so it was in neither the balance nor what is spoken for, and Home said covered when the person was not. A deposit Warren has not seen is never counted; judged against the balance date, every pay since it would read as late and pull the horizon in to tomorrow, counting fewer bills |
 | 98 | A series ends, and a known merchant's single charge stops being proposed, only on missed dates inside the history Warren holds for the account, not on days after its last statement or sync | Absence is evidence only where Warren has looked. Judged against today, the daily analysis (decision 99) would end a statement user's weekly and fortnightly series, pay included, every month between imports, and Home would stop counting those bills |
 | 99 | A daily job, half an hour after the daily sync and once when the worker starts, runs the analysis for every user with a spending account, those a sync has just analysed included. Analyses of one user wait for each other on a lock of the user's row | Analysis ran only after a sync, an import or an edit, so someone who only imports statements or types balances in, or whose connection is broken, was never warned of a shortfall between imports. Nothing records when the analysis last ran, and a connection's last sync time is written before its analysis, in another transaction, so skipping by it could skip an analysis that failed. Running it again changes nothing and costs one more analysis a day per connected user. Two analyses at once each created every series, as a test showed, and the daily run makes that overlap likely |
+| 100 | Two-monthly is an interval, with a tolerance of five days and three charges needed, three deposits for income; BC Hydro and Hydro-Québec are two-monthly on the known list and Toronto Hydro monthly | The list gave all three every two weeks, and with one skip allowed nothing billed every two months could be found. Two dates two months apart are also a monthly series that skipped one, and a fit with no skip wins, so two would turn a monthly bill or pay that missed a month into a two-monthly one |
 
 ## Research on the home screen framing (2026-12-09)
 

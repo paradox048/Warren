@@ -443,11 +443,13 @@ Where: `packages/core/src/recurring/` (`detect.ts`, `interval.ts`, `reconcile.ts
    | Weekly | 1 day | 3 |
    | Every two weeks | 2 days | 3 |
    | Monthly | 4 days | 3 |
+   | Every two months | 5 days | 3 |
    | Quarterly | 7 days | 2 |
    | Yearly | 10 days | 2 |
 
-   One skipped occurrence is allowed. Income needs two deposits to be proposed and three to
-   be high confidence.
+   One skipped occurrence is allowed. Income needs two deposits to be proposed (three every
+   two months, since two deposits two months apart are also monthly pay that missed one)
+   and three to be high confidence.
 5. **Believe a schedule only if it explains the merchant.** The fitted run must account for
    at least 80% of that merchant's transactions over the last six intervals. Three coffee
    shop visits a week apart by chance do not pass.

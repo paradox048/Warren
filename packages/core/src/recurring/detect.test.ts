@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, test } from "vitest";
+import { addDays } from "../dates";
 import type { Account, Transaction } from "../model";
 import { account, repeat, resetIds, tx } from "../testing/builders";
 import { detectTransfers } from "../transfers";
 import { detectRecurring, findPriceChanges } from "./detect";
+import { monthlyAmount } from "./reconcile";
 
 beforeEach(resetIds);
 
@@ -294,6 +296,82 @@ describe("the known-merchant list", () => {
       tx({ accountId: "card", date: "2026-08-01", amount: -16.49, description: "NETFLIX.COM" }),
     ];
     expect(detect(txs, [card()])).toEqual([]);
+  });
+});
+
+describe("every two months", () => {
+  test("charges 61 days apart are a two-monthly bill, half a charge a month", () => {
+    const txs = [0, 1, 2, 3, 4].map((i) =>
+      tx({
+        accountId: "chq",
+        date: addDays("2026-04-07", 61 * i),
+        amount: -180,
+        description: "BC HYDRO",
+      }),
+    );
+    const [series, ...rest] = detect(txs, [chq()]);
+    expect(rest).toEqual([]);
+    expect(series).toMatchObject({
+      merchant: "BC HYDRO",
+      kind: "bill",
+      interval: "bimonthly",
+      lastDate: "2026-12-07",
+      nextDate: "2027-02-07",
+      confidence: "high",
+      ended: false,
+    });
+    expect(series && monthlyAmount(series)).toBe(9000);
+  });
+
+  test("six charges 14 days apart are still every two weeks", () => {
+    const txs = repeat({
+      accountId: "chq",
+      description: "GOODLIFE FITNESS",
+      amount: -32.99,
+      from: "2026-09-02",
+      count: 6,
+      interval: "biweekly",
+    });
+    expect(detect(txs, [chq()]).map((s) => s.interval)).toEqual(["biweekly"]);
+  });
+
+  test("a monthly bill or pay that missed the month before its latest is still monthly", () => {
+    const bill = repeat({
+      accountId: "chq",
+      description: "INTACT INSURANCE",
+      amount: -142.33,
+      from: "2026-06-25",
+      count: 6,
+      interval: "monthly",
+      skip: [4],
+    });
+    const pay = repeat({
+      accountId: "chq",
+      description: "PAYROLL ACME WIDGETS",
+      amount: 2400,
+      from: "2026-06-26",
+      count: 6,
+      interval: "monthly",
+      skip: [4],
+    });
+    expect(detect([...bill, ...pay], [chq()]).map((s) => [s.direction, s.interval])).toEqual([
+      ["outflow", "monthly"],
+      ["income", "monthly"],
+    ]);
+  });
+
+  test("one BC Hydro bill seven weeks ago is proposed, due two months after it", () => {
+    const txs = [
+      tx({ accountId: "chq", date: "2026-10-21", amount: -212.4, description: "BC HYDRO" }),
+    ];
+    expect(detect(txs, [chq()])).toEqual([
+      expect.objectContaining({
+        merchant: "BC HYDRO",
+        interval: "bimonthly",
+        nextDate: "2026-12-21",
+        confidence: "low",
+      }),
+    ]);
   });
 });
 

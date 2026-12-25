@@ -71,6 +71,7 @@ export const INTERVAL_LABEL: Readonly<Record<Interval, string>> = {
   weekly: "Every week",
   biweekly: "Every two weeks",
   monthly: "Every month",
+  bimonthly: "Every two months",
   quarterly: "Every three months",
   yearly: "Every year",
 };

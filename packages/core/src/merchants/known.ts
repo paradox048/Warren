@@ -125,9 +125,9 @@ export const KNOWN_MERCHANTS: readonly KnownMerchant[] = [
   m("TekSavvy", "bill"),
   // Utilities
   m("Hydro One", "bill"),
-  m("Toronto Hydro", "bill", "biweekly"),
-  m("BC Hydro", "bill", "biweekly"),
-  m("Hydro Quebec", "bill", "biweekly", ["HYDRO-QUEBEC"]),
+  m("Toronto Hydro", "bill", "monthly"),
+  m("BC Hydro", "bill", "bimonthly"),
+  m("Hydro Quebec", "bill", "bimonthly", ["HYDRO-QUEBEC"]),
   m("Alectra", "bill"),
   m("Enbridge", "bill", "monthly", ["ENBRIDGE GAS"]),
   m("FortisBC", "bill"),

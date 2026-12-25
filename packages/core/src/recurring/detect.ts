@@ -19,10 +19,15 @@ export const PRICE_CHANGE_THRESHOLD = 0.03;
 /** Pay seen fewer times than this is not yet trusted to set the payday. */
 const INCOME_HIGH_CONFIDENCE_COUNT = 3;
 
+/**
+ * Fewest deposits that establish income. Two-monthly needs three, as for charges: two
+ * deposits two months apart are also monthly pay that missed one.
+ */
 const INCOME_MIN_CHARGES: Readonly<Record<Interval, number>> = {
   weekly: 2,
   biweekly: 2,
   monthly: 2,
+  bimonthly: 3,
   quarterly: 2,
   yearly: 2,
 };
