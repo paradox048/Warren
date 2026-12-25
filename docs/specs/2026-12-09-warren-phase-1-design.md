@@ -243,8 +243,9 @@ today's date. Output: the left-to-spend figure and a dated look-ahead.
 
 - **Spending accounts** are the accounts day-to-day money moves through. By
   default these are chequing accounts and credit cards; the user can change the
-  flag on any account. Savings, investment, loan and asset accounts are
-  excluded by default.
+  flag on chequing, savings and credit card accounts. Savings accounts are
+  excluded by default, and investment, loan and asset accounts can never be
+  spending accounts: the API refuses the flag on them.
 - **Spendable now** = chequing balances minus credit card balances owed, across
   spending accounts, in CAD.
 - **Horizon** = the next expected income date. If no recurring income has been

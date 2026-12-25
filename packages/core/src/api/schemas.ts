@@ -10,6 +10,7 @@ import {
   accountSchema,
   accountTypeSchema,
   alertSchema,
+  CAN_BE_SPENDING,
   connectionSchema,
   currencySchema,
   holdingSchema,
@@ -56,15 +57,24 @@ const okSchema = z.object({ ok: z.literal(true) });
 export const accountsResponseSchema = z.object({ accounts: z.array(accountSchema) });
 export const accountResponseSchema = z.object({ account: accountSchema });
 
-export const createAccountRequestSchema = z.object({
-  name: z.string().trim().min(1).max(80),
-  type: accountTypeSchema,
-  registeredType: registeredTypeSchema.optional(),
-  currency: currencySchema,
-  /** Signed as stored: a debt is negative. */
-  balance: minorUnitsSchema,
-  isSpending: z.boolean().optional(),
-});
+/** Why an account of another type cannot be made day-to-day (`CAN_BE_SPENDING`). */
+export const ONLY_SPENDING_TYPES =
+  "Only a chequing, savings or credit card account can be day-to-day.";
+
+export const createAccountRequestSchema = z
+  .object({
+    name: z.string().trim().min(1).max(80),
+    type: accountTypeSchema,
+    registeredType: registeredTypeSchema.optional(),
+    currency: currencySchema,
+    /** Signed as stored: a debt is negative. */
+    balance: minorUnitsSchema,
+    isSpending: z.boolean().optional(),
+  })
+  .refine((account) => account.isSpending !== true || CAN_BE_SPENDING[account.type], {
+    message: ONLY_SPENDING_TYPES,
+    path: ["isSpending"],
+  });
 
 export const updateAccountRequestSchema = z
   .object({

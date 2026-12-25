@@ -1,7 +1,13 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { LIABILITY_TYPES, type Account, type AccountType, type Holding } from "@warren/core";
+import {
+  CAN_BE_SPENDING,
+  LIABILITY_TYPES,
+  type Account,
+  type AccountType,
+  type Holding,
+} from "@warren/core";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ConnectionsCard } from "@/components/connections-card";
 import { Button, Card, cx, Failed, H2, Loading, PageTitle } from "@/components/ui";
@@ -230,8 +236,7 @@ function AccountRow({
   onToggleImport: () => void;
 }) {
   const refresh = useRefreshAll();
-  const canBeSpending =
-    account.type === "chequing" || account.type === "savings" || account.type === "credit";
+  const canBeSpending = CAN_BE_SPENDING[account.type];
   const toggle = useMutation({
     mutationFn: (isSpending: boolean) => api.accounts.update(account.id, { isSpending }),
     onSuccess: refresh,

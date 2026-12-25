@@ -85,7 +85,7 @@ These terms are used the same way in the interface, the API and this document.
 
 | Term | Meaning | Name in code |
 |---|---|---|
-| Day-to-day account | An account everyday money moves through. Chequing and credit cards by default; the user can change the flag on chequing, savings and card accounts | `isSpending` (the docs also say "spending account") |
+| Day-to-day account | An account everyday money moves through. Chequing and credit cards by default; the user can change the flag on chequing, savings and card accounts, and the API refuses it on any other | `isSpending` (the docs also say "spending account") |
 | Spendable now | Day-to-day balances added up. A card balance is negative, so it subtracts | `spendableNow` |
 | Regular charge | A recurring series: a subscription, a bill, a regular saving or a regular deposit | `RecurringSeries` |
 | Counted | A regular charge that is active and either high confidence or confirmed by the user. Only counted charges affect any figure | `isCounted` |

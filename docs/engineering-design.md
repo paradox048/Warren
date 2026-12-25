@@ -584,7 +584,8 @@ The headline figure. A pure function over spending-account balances and active
 recurring series.
 
 - **Spending accounts**: chequing accounts and credit cards by default; the
-  user can change the flag per account.
+  user can change the flag on chequing, savings and credit card accounts, and
+  on no other (decision 101).
 - **Spendable now** = chequing balances minus credit card balances owed.
 - **Horizon** = the next expected date of the regular pay, or the first day
   of next month if no regular income has been detected. The regular pay is
@@ -1035,6 +1036,7 @@ Phase 3 decision, but the cost structure is fixed by this design.
 | 98 | A series ends, and a known merchant's single charge stops being proposed, only on missed dates inside the history Warren holds for the account, not on days after its last statement or sync | Absence is evidence only where Warren has looked. Judged against today, the daily analysis (decision 99) would end a statement user's weekly and fortnightly series, pay included, every month between imports, and Home would stop counting those bills |
 | 99 | A daily job, half an hour after the daily sync and once when the worker starts, runs the analysis for every user with a spending account, those a sync has just analysed included. Analyses of one user wait for each other on a lock of the user's row | Analysis ran only after a sync, an import or an edit, so someone who only imports statements or types balances in, or whose connection is broken, was never warned of a shortfall between imports. Nothing records when the analysis last ran, and a connection's last sync time is written before its analysis, in another transaction, so skipping by it could skip an analysis that failed. Running it again changes nothing and costs one more analysis a day per connected user. Two analyses at once each created every series, as a test showed, and the daily run makes that overlap likely |
 | 100 | Two-monthly is an interval, with a tolerance of five days and three charges needed, three deposits for income; BC Hydro and Hydro-Québec are two-monthly on the known list and Toronto Hydro monthly | The list gave all three every two weeks, and with one skip allowed nothing billed every two months could be found. Two dates two months apart are also a monthly series that skipped one, and a fit with no skip wins, so two would turn a monthly bill or pay that missed a month into a two-monthly one |
+| 101 | Which account types may be day-to-day is one table in `core`, read by the accounts page, the create request's schema and the edit route. Creating an investment, loan or asset account as day-to-day is refused as an invalid request; making an existing one day-to-day is refused as a conflict with its type | Only the page limited the flag, so a request straight to the API could make a TFSA or a loan day-to-day, and its balance would count as money to spend. Each refusal matches the one its route already makes: a create that contradicts itself is invalid, an edit that contradicts the stored account conflicts with it |
 
 ## Research on the home screen framing (2026-12-09)
 

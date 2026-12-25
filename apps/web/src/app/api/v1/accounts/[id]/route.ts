@@ -1,4 +1,9 @@
-import { accountResponseSchema, updateAccountRequestSchema } from "@warren/core";
+import {
+  accountResponseSchema,
+  CAN_BE_SPENDING,
+  ONLY_SPENDING_TYPES,
+  updateAccountRequestSchema,
+} from "@warren/core";
 import { getAccount, listConnections, updateAccount } from "@warren/db";
 import { defineRoute, HttpError, notFound } from "@/server/api/handler";
 import { idParams } from "@/server/api/params";
@@ -11,6 +16,9 @@ export const PATCH = defineRoute({
   handle: async ({ db, userId, params, body, server }) => {
     const existing = await getAccount(db, userId, params.id);
     if (!existing) throw notFound("That account");
+    if (body.isSpending === true && !CAN_BE_SPENDING[existing.type]) {
+      throw new HttpError(409, "conflict", ONLY_SPENDING_TYPES);
+    }
 
     if (body.balance !== undefined && existing.connectionId !== null) {
       const connection = (await listConnections(db, userId)).find(

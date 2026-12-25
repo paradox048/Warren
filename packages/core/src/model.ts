@@ -30,6 +30,20 @@ export const LIABILITY_TYPES: readonly AccountType[] = ["credit", "loan"];
 /** Account types that count as spending accounts unless the user says otherwise. */
 export const DEFAULT_SPENDING_TYPES: readonly AccountType[] = ["chequing", "credit"];
 
+/**
+ * Which account types may be day-to-day (`isSpending`). Day-to-day money counts towards
+ * what is spare, so an investment, a loan or an asset never is, whatever a client sends.
+ * A new account type does not compile until it is decided here.
+ */
+export const CAN_BE_SPENDING = {
+  chequing: true,
+  savings: true,
+  credit: true,
+  investment: false,
+  loan: false,
+  asset: false,
+} as const satisfies Record<AccountType, boolean>;
+
 export const registeredTypeSchema = z.enum(["none", "tfsa", "rrsp", "fhsa", "resp", "other"]);
 export type RegisteredType = z.infer<typeof registeredTypeSchema>;
 

@@ -424,6 +424,33 @@ describe("accounts", () => {
   );
 
   test(
+    "only a chequing, savings or credit card account can be day-to-day",
+    apiTest(async (t) => {
+      const create = (type: string, extra: object = {}) =>
+        t.call(accountsRoute.POST, "POST", "/accounts", {
+          json: { name: "New", type, currency: "CAD", balance: 500000, ...extra },
+        });
+      const tfsa = await create("investment", { registeredType: "tfsa", isSpending: true });
+      expect(tfsa).toMatchObject({ status: 400, body: { error: { code: "invalid_request" } } });
+      expect(tfsa.body.error.fields).toHaveProperty("isSpending");
+      expect(await listAccounts(t.db, t.alice)).toEqual([]);
+      expect((await create("savings", { isSpending: true })).body.account.isSpending).toBe(true);
+
+      const loan = await create("loan", { balance: -1200000 });
+      const id = loan.body.account.id as string;
+      const refused = await t.call(accountRoute.PATCH, "PATCH", `/accounts/${id}`, {
+        params: { id },
+        json: { isSpending: true },
+      });
+      expect(refused).toMatchObject({ status: 409, body: { error: { code: "conflict" } } });
+      expect((await listAccounts(t.db, t.alice)).find((a) => a.id === id)?.isSpending).toBe(false);
+      // Home counts only the savings account's $5,000.00, not the loan.
+      const home = await t.call(cashFlowRoute.GET, "GET", "/cash-flow");
+      expect(home.body.projection.spendableNow).toBe(500000);
+    }),
+  );
+
+  test(
     "another user cannot see or change an account",
     apiTest(async (t) => {
       const created = await t.call(accountsRoute.POST, "POST", "/accounts", {
