@@ -4,6 +4,7 @@
  * rolled back, so tests never see each other's data.
  */
 import { randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
 import { createDb, type Executor, type Tx } from "../client";
 import { users } from "../schema";
 
@@ -49,4 +50,12 @@ export async function createTestUser(
     emailVerified: options.emailVerified ?? false,
   });
   return id;
+}
+
+/**
+ * Deletes a user and everything stored under them. Only for a test that has to commit,
+ * such as one about two transactions at once, which no rollback can cover.
+ */
+export async function deleteTestUser(db: Executor, id: string): Promise<void> {
+  await db.delete(users).where(eq(users.id, id));
 }

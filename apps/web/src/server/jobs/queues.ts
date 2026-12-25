@@ -4,6 +4,7 @@ import {
   getConnectionForSync,
   listRates,
   listSyncableConnections,
+  listUsersWithSpendingAccounts,
   saveRates,
   type Db,
   type Executor,
@@ -11,12 +12,14 @@ import {
 import { PgBoss } from "pg-boss";
 import { fetchUsdCadRates } from "../fx/bank-of-canada";
 import { providerFor } from "../providers";
+import { analyse } from "../sync/analyse";
 import { worthRetrying, runSync, type SyncOutcome } from "../sync/run-sync";
 
 export const SYNC_CONNECTION = "sync-connection";
 export const SYNC_ALL = "sync-all";
 export const FETCH_RATES = "fetch-rates";
 export const SEND_WARNINGS = "send-warnings";
+export const ANALYSE_ALL = "analyse-all";
 
 /** A connection is due when it has not synced in this long (spec 13.12). */
 export const SYNC_EVERY_HOURS = 24;
@@ -47,6 +50,7 @@ export async function setUpQueues(boss: PgBoss): Promise<void> {
   await boss.createQueue(SYNC_ALL, { policy: "short" });
   await boss.createQueue(FETCH_RATES, { policy: "short", retryLimit: 3, retryDelay: 300 });
   await boss.createQueue(SEND_WARNINGS, { policy: "exclusive", retryLimit: 0 });
+  await boss.createQueue(ANALYSE_ALL, { policy: "short" });
 }
 
 /**
@@ -154,4 +158,32 @@ export async function refreshRates(
   const rates = await fetchUsdCadRates(from, fetcher);
   await saveRates(db, rates);
   return rates.length;
+}
+
+/**
+ * Runs the analysis for every user with a spending account, as of `today`. A shortfall
+ * comes due with the calendar, not only with new data, and without this nothing would
+ * raise or clear one for someone who imports statements or types balances in, or whose
+ * connection is broken. Everyone is analysed, those a sync analysed today included:
+ * nothing records when the analysis last ran, and running it again changes nothing. One
+ * user's failure is logged by name and the others still run.
+ */
+export async function analyseEveryone(
+  db: Executor,
+  today: IsoDate,
+  log: (message: string) => void = () => undefined,
+): Promise<{ analysed: number; failed: number }> {
+  let analysed = 0;
+  let failed = 0;
+  for (const userId of await listUsersWithSpendingAccounts(db)) {
+    try {
+      await analyse(db, userId, today);
+      analysed++;
+    } catch (error) {
+      failed++;
+      // The name only: a database error can quote the user's own values.
+      log(`analysis failed: ${error instanceof Error ? error.name : "unknown error"}`);
+    }
+  }
+  return { analysed, failed };
 }

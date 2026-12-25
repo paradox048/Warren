@@ -1,10 +1,20 @@
-import { createConnection, getConnectionForSync, listRates, saveRates } from "@warren/db";
-import { FakeProvider, ProviderError } from "@warren/providers";
+import {
+  createAccount,
+  createConnection,
+  getConnectionForSync,
+  listAlerts,
+  listRates,
+  listSnapshots,
+  saveRates,
+} from "@warren/db";
+import { FakeProvider, parseStatement, ProviderError } from "@warren/providers";
 import { createTestUser, TEST_DATABASE_URL, withRollback } from "@warren/db/testing";
 import { PgBoss } from "pg-boss";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { importStatement } from "../sync/import-statement";
 import { todayIn } from "../today";
 import {
+  analyseEveryone,
   connectionsDue,
   enqueueSync,
   handleSync,
@@ -128,5 +138,50 @@ describe("handleSync and refreshRates", () => {
       await saveRates(tx, [{ date: "2026-12-09", from: "USD", to: "CAD", rate: 1.41 }]);
       expect(await refreshRates(tx, "2026-12-09", fetcher)).toBe(0);
       expect(asked).toHaveLength(2);
+    }));
+});
+
+describe("analyseEveryone", () => {
+  test("warns someone who only imports statements when a bill comes due between imports", () =>
+    withRollback(async (tx) => {
+      const userId = await createTestUser(tx);
+      const account = await createAccount(tx, userId, {
+        name: "Chequing",
+        type: "chequing",
+        currency: "CAD",
+      });
+      // Rent of $1,950 on the 1st, and a statement that ends on 2026-11-20 with $1,000.00.
+      const statement = parseStatement(
+        new TextEncoder().encode(
+          [
+            "2026-09-01,E-TRANSFER M PATEL,1950.00,",
+            "2026-10-01,E-TRANSFER M PATEL,1950.00,",
+            "2026-11-01,E-TRANSFER M PATEL,1950.00,",
+            "2026-11-20,COFFEE,4.25,",
+          ].join("\n"),
+        ),
+      );
+      await importStatement(tx, userId, account.id, statement, {
+        today: "2026-11-20",
+        balance: 100000,
+        balanceAsOf: "2026-11-20",
+      });
+      const shortfalls = async () =>
+        (await listAlerts(tx, userId)).filter((a) => a.type === "shortfall");
+      // On the day of the import, December's rent is after the horizon, December 1.
+      expect(await shortfalls()).toEqual([]);
+
+      // December 2: no import since, and the rent is due. $1,000.00 - $1,950.00 is short.
+      await analyseEveryone(tx, "2026-12-02");
+      expect((await shortfalls()).map((a) => a.dedupeKey)).toEqual(["shortfall|2027-01-01"]);
+    }));
+
+  test("a user with no spending account is not analysed", () =>
+    withRollback(async (tx) => {
+      const userId = await createTestUser(tx);
+      await createAccount(tx, userId, { name: "Savings", type: "savings", currency: "CAD" });
+      await analyseEveryone(tx, "2026-12-02");
+      // An analysis would have saved the day's balance of every account.
+      expect(await listSnapshots(tx, userId)).toEqual([]);
     }));
 });

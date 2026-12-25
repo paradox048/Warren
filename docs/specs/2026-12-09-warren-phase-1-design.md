@@ -687,6 +687,12 @@ Jobs run in a separate process started with `pnpm worker`, not inside the web
 server. On start it syncs any connection not synced in the last 24 hours,
 because a development machine is not always on.
 
+Every morning, half an hour after the daily sync, and once on start, it runs
+the analysis (13.13) for every user with a spending account. A shortfall comes
+due with the calendar, not only with new data: without this, someone who only
+imports statements or types balances in, or whose connection is broken, would
+never be warned between imports. Two analyses of one user wait for each other.
+
 ### 13.13 Order after a sync write
 
 Transfers, then recurring detection and reconciliation, then the balance

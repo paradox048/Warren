@@ -16,6 +16,7 @@ import {
   listOpenSetAsides,
   listRates,
   listSeries,
+  lockUser,
   resolveAlerts,
   saveSnapshot,
   setTransferPairs,
@@ -33,7 +34,8 @@ export interface AnalysisResult {
  * Everything that follows new data, in the order the spec fixes (13.13): transfers,
  * recurring detection and reconciliation, the day's balance snapshot, then alerts.
  * It reads the user's whole history each time, so it gives the same answer whether it
- * runs after a sync, an import or a manual edit, and running it twice changes nothing.
+ * runs after a sync, an import, a manual edit or the daily run, and running it twice
+ * changes nothing. Two runs for one user wait for each other.
  */
 export async function analyse(
   db: Executor,
@@ -41,6 +43,7 @@ export async function analyse(
   today: IsoDate,
 ): Promise<AnalysisResult> {
   return db.transaction(async (tx) => {
+    await lockUser(tx, userId);
     const accounts = await listAccounts(tx, userId);
 
     const pairs = detectTransfers(await listAllTransactions(tx, userId), accounts);

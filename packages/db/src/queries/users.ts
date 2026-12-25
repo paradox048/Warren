@@ -16,3 +16,12 @@ export async function deleteUserByEmail(db: Executor, email: string): Promise<bo
   const rows = await db.delete(users).where(eq(users.email, email)).returning({ id: users.id });
   return rows.length > 0;
 }
+
+/**
+ * Holds the user's row until the transaction ends, so that two analyses of one user run
+ * one after the other. Two at once each find no stored series and both create them.
+ * "No key update" leaves inserts that refer to the user free to go ahead.
+ */
+export async function lockUser(tx: Executor, userId: string): Promise<void> {
+  await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for("no key update");
+}

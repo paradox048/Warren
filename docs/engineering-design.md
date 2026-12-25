@@ -449,7 +449,9 @@ fetching, so net worth is complete without special cases elsewhere.
 | "Refresh now" | User-initiated |
 | After connect or import | Immediate first load. A new connection also gets follow-up syncs 20 seconds, 90 seconds and 10 minutes later (decision 65) |
 
-All four enqueue the same job. pg-boss guarantees one running job per
+All four enqueue the same job. Separately, a daily job runs the analysis half of
+the pipeline below for every user with a spending account, with no new data
+(decision 99). pg-boss guarantees one running job per
 connection, so a webhook arriving mid-sync cannot cause a double write.
 
 **Why not real-time.** Banks post transactions in daily batches. Polling more
@@ -1031,6 +1033,7 @@ Phase 3 decision, but the cost structure is fixed by this design.
 | 96 | The report leaves out addresses ending in `@warren.test`, and only the sign-up page records `signed_up`; migration 0006 backfills `signed_up`, `email_confirmed` and `first_account` for everyone already there, script users included | Demo, browser-test and screenshot users would swamp a small product's counts. A user made with `user:create` did not come through the sign-up page. Before 0006 the two cannot be told apart |
 | 97 | A charge expected after the date of the balance it comes out of, and not seen, is owed however long ago it was due; a deposit is still judged against today. Home adds no wording: its sum already dates every balance older than yesterday, and each owed charge reads "expected by now" | A statement-dated balance can be weeks old. Judged against today, a bill due between the statement and today was skipped as missed, so it was in neither the balance nor what is spoken for, and Home said covered when the person was not. A deposit Warren has not seen is never counted; judged against the balance date, every pay since it would read as late and pull the horizon in to tomorrow, counting fewer bills |
 | 98 | A series ends, and a known merchant's single charge stops being proposed, only on missed dates inside the history Warren holds for the account, not on days after its last statement or sync | Absence is evidence only where Warren has looked. Judged against today, the daily analysis (decision 99) would end a statement user's weekly and fortnightly series, pay included, every month between imports, and Home would stop counting those bills |
+| 99 | A daily job, half an hour after the daily sync and once when the worker starts, runs the analysis for every user with a spending account, those a sync has just analysed included. Analyses of one user wait for each other on a lock of the user's row | Analysis ran only after a sync, an import or an edit, so someone who only imports statements or types balances in, or whose connection is broken, was never warned of a shortfall between imports. Nothing records when the analysis last ran, and a connection's last sync time is written before its analysis, in another transaction, so skipping by it could skip an analysis that failed. Running it again changes nothing and costs one more analysis a day per connected user. Two analyses at once each created every series, as a test showed, and the daily run makes that overlap likely |
 
 ## Research on the home screen framing (2026-12-09)
 

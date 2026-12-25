@@ -3,8 +3,9 @@
  *
  * On start it brings the database schema up to date, fetches any missing exchange rates
  * and queues every connection that has not synced in the last day, because a development
- * machine is not always on. After that it syncs daily and whenever a job is queued, and
- * every five minutes emails the warnings raised since the last run.
+ * machine is not always on. After that it syncs daily and whenever a job is queued,
+ * analyses every user daily and on start, and every five minutes emails the warnings
+ * raised since the last run.
  */
 import { createDb, DEFAULT_DATABASE_URL, loadTokenKey } from "@warren/db";
 import { runMigrations } from "@warren/db/migrate";
@@ -14,6 +15,8 @@ import { mailerFromEnv } from "../mail/mailer";
 import { sendWarnings } from "../mail/warnings";
 import { todayIn } from "../today";
 import {
+  ANALYSE_ALL,
+  analyseEveryone,
   enqueueDue,
   FETCH_RATES,
   handleSync,
@@ -65,20 +68,26 @@ async function main(): Promise<void> {
   await boss.work(FETCH_RATES, async () => {
     log(`rates: saved ${await refreshRates(db, todayIn())}`);
   });
+  await boss.work(ANALYSE_ALL, async () => {
+    const run = await analyseEveryone(db, todayIn(), log);
+    log(`daily analysis: ${run.analysed} user(s), failed ${run.failed}`);
+  });
   await boss.work(SEND_WARNINGS, async () => {
     const run = await sendWarnings({ db, mailer, now: new Date(), appUrl, log });
     if (run.users > 0) log(`warnings: emailed ${run.emails}, failed ${run.failed}`);
   });
 
   // Times are UTC: late evening in Toronto for rates (published around 16:30 ET), early
-  // morning for the daily sync.
+  // morning for the daily sync, and half an hour after it for the daily analysis.
   await boss.schedule(FETCH_RATES, "30 22 * * *");
   await boss.schedule(SYNC_ALL, "0 10 * * *");
+  await boss.schedule(ANALYSE_ALL, "30 10 * * *");
   await boss.schedule(SEND_WARNINGS, "*/5 * * * *");
 
   // Catch-up for a machine that was off.
   await boss.send(FETCH_RATES);
   await boss.send(SEND_WARNINGS);
+  await boss.send(ANALYSE_ALL);
   log(`started: queued ${await enqueueDue(boss, db, new Date())} due connection(s)`);
 
   const shutdown = async (signal: string) => {

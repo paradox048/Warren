@@ -292,3 +292,18 @@ export async function deleteAccount(db: Executor, userId: string, id: string): P
     return true;
   });
 }
+
+/**
+ * Every user with at least one spending account, in a fixed order.
+ *
+ * Reads across all users, like `listSyncableConnections`: it is the background worker's
+ * scan, never called for a request.
+ */
+export async function listUsersWithSpendingAccounts(db: Executor): Promise<string[]> {
+  const rows = await db
+    .selectDistinct({ userId: accounts.userId })
+    .from(accounts)
+    .where(eq(accounts.isSpending, true))
+    .orderBy(asc(accounts.userId));
+  return rows.map((r) => r.userId);
+}
