@@ -19,12 +19,12 @@
   "dependencies": {
     "@warren/core": "workspace:*",
     "drizzle-orm": "0.45.4",
-    "postgres": "4.3.0"
+    "postgres": "4.4.0"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
     "drizzle-kit": "0.31.11",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.18",
     "typescript": "6.0.3",
     "vitest": "5.1.2"
   }
